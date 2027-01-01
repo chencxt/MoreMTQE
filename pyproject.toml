@@ -1,0 +1,54 @@
+[project]
+name = "moremtqe"
+version = "2.5.0"
+description = "MoreMTQE: Reference-free Machine Translation Quality Estimation with COMET + MetricX dual-metric gating, plus an MCP server for agents."
+readme = "readme.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+    "numpy==1.26.4",
+    "torch==2.7.1",
+    "setuptools==80.9.0",
+    "pytorch-lightning==2.5.1.post0",
+    "huggingface-hub==0.32.4",
+    "transformers==4.52.4",
+    "sentencepiece==0.2.0",
+    "unbabel-comet==2.2.6",
+    "langdetect==1.0.9",
+    "gradio==5.33.0",
+    "plotly==6.1.2",
+    "typer==0.16.0",
+    "pydantic==2.11.5",
+    "mcp>=1.12.0",
+]
+
+[project.scripts]
+moremtqe = "moremtqe.cli:main"
+moremtqe-mcp = "moremtqe.mcp_server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/moremtqe"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.11.13",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
+[tool.ruff.lint.per-file-ignores]
+"src/moremtqe/cli.py" = ["B008"]

@@ -1,5 +1,10 @@
 /.venv
-/paraphrase-multilingual-mpnet-base-v2
-/python-3.12.8-embed-amd64
-/wmt22-cometkiwi-da
-/xlm-roberta-large
+/models/
+/.gradio
+__pycache__/
+*.py[cod]
+/.pytest_cache
+/.ruff_cache
+/build
+/dist
+/*.egg-info
