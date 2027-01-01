@@ -7,7 +7,7 @@ requires-python = ">=3.12"
 license = { text = "MIT" }
 dependencies = [
     "numpy==1.26.4",
-    "torch==2.7.1",
+    "torch>=2.7",
     "setuptools==80.9.0",
     "pytorch-lightning==2.5.1.post0",
     "huggingface-hub==0.32.4",

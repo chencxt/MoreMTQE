@@ -22,10 +22,18 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass
 
-import torch
-from torch import nn
-from transformers.modeling_outputs import ModelOutput
-from transformers.models.mt5.modeling_mt5 import MT5Config, MT5PreTrainedModel, MT5Stack
+from moremtqe.setup import activate_active_runtime
+
+activate_active_runtime()
+
+import torch  # noqa: E402
+from torch import nn  # noqa: E402
+from transformers.modeling_outputs import ModelOutput  # noqa: E402
+from transformers.models.mt5.modeling_mt5 import (  # noqa: E402
+    MT5Config,
+    MT5PreTrainedModel,
+    MT5Stack,
+)
 
 
 @dataclass

@@ -39,7 +39,7 @@ def _print_json(data: Any) -> None:
 @app.command()
 def info() -> None:
     """Show default thresholds, COMET/MetricX model paths, and usage hints."""
-    from moremtqe.download import endpoint_candidates, get_model_targets
+    from moremtqe.setup import endpoint_candidates, get_model_targets
 
     targets = get_model_targets()
     _print_json(
@@ -101,7 +101,7 @@ def download_cmd(
     force_download: bool = typer.Option(False, "--force", help="强制重新下载已存在的模型"),
 ) -> None:
     """Download COMET/MetricX weights and tokenizer into the project models directory."""
-    from moremtqe.download import download_models
+    from moremtqe.setup import download_models
 
     result = download_models(
         models,
@@ -186,6 +186,9 @@ def evaluate_cmd(
     from moremtqe.formatting import format_to_json
     from moremtqe.pipeline import evaluate_translations, resolve_translations_input
     from moremtqe.scoring import analyze_scores
+    from moremtqe.setup import ensure_runtime_for_scoring
+
+    ensure_runtime_for_scoring(stream=sys.stderr)
 
     if input_file is not None:
         translations, extra = resolve_translations_input(input_file=input_file)
@@ -268,8 +271,10 @@ def ui_cmd(
     share: bool = typer.Option(False, "--share", help="创建 Gradio 公网分享链接"),
 ) -> None:
     """Launch the Gradio WebUI."""
+    from moremtqe.setup import ensure_runtime_for_scoring
     from moremtqe.webui import launch_ui
 
+    ensure_runtime_for_scoring(stream=sys.stderr)
     launch_ui(server_name=host, server_port=port, share=share)
 
 
@@ -281,9 +286,11 @@ def mcp_cmd(
 ) -> None:
     """Start the MCP server for agent integration."""
     from moremtqe.mcp_server import run_server
+    from moremtqe.setup import ensure_runtime_for_scoring
 
     if transport not in ("stdio", "sse", "streamable-http"):
         raise typer.BadParameter("transport 必须是 stdio、sse 或 streamable-http")
+    ensure_runtime_for_scoring(stream=sys.stderr)
     run_server(transport=transport, host=host, port=port)
 
 

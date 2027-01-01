@@ -486,6 +486,11 @@ def build_demo() -> gr.Blocks:
 
 
 def launch_ui(server_name: str = "127.0.0.1", server_port: int = 7860, share: bool = False) -> None:
+    import sys
+
+    from moremtqe.setup import ensure_runtime_for_scoring
+
+    ensure_runtime_for_scoring(stream=sys.stderr)
     demo = build_demo()
     demo.launch(server_name=server_name, server_port=server_port, share=share)
 

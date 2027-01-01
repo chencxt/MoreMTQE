@@ -504,7 +504,7 @@ def test_mcp_score_tools_include_metric_metadata(monkeypatch):
 
 
 def test_download_defaults_use_project_directory_and_mirror(monkeypatch):
-    from moremtqe import download
+    from moremtqe import setup as download
 
     root = download.project_root() / "models"
     assert download.default_comet_dir() == root / "wmt22-cometkiwi-da"
@@ -526,7 +526,7 @@ def test_download_defaults_use_project_directory_and_mirror(monkeypatch):
 
 
 def test_parse_model_selection():
-    from moremtqe.download import parse_model_selection
+    from moremtqe.setup import parse_model_selection
 
     assert parse_model_selection("all") == ["comet", "metricx", "tokenizer"]
     assert parse_model_selection("comet,tokenizer,comet") == ["comet", "tokenizer"]
@@ -537,7 +537,7 @@ def test_parse_model_selection():
 def test_download_metricx_tokenizer_filters_weights_and_skips_when_ready(monkeypatch, tmp_path):
     import huggingface_hub
 
-    from moremtqe import download
+    from moremtqe import setup as download
 
     calls = []
 
@@ -564,7 +564,7 @@ def test_download_metricx_tokenizer_filters_weights_and_skips_when_ready(monkeyp
 def test_download_falls_back_to_official_endpoint(monkeypatch, tmp_path):
     import huggingface_hub
 
-    from moremtqe import download
+    from moremtqe import setup as download
 
     endpoints = []
 
@@ -588,7 +588,7 @@ def test_ensure_models_download_into_project_dir(monkeypatch, tmp_path):
 
     import huggingface_hub
 
-    from moremtqe import download
+    from moremtqe import setup as download
 
     project = tmp_path / "project"
     project.mkdir()

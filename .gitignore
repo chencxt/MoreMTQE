@@ -1,4 +1,5 @@
 /.venv
+/.moremtqe/
 /models/
 /.gradio
 __pycache__/

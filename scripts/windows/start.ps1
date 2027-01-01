@@ -3,7 +3,9 @@
 #   1. 检测 uv；未安装时提示用户输入 uv 安装路径并自动安装；
 #   2. 根据 uv 根目录自动派生 UV_CACHE_DIR / UV_PYTHON_INSTALL_DIR /
 #      UV_TOOL_DIR / UV_TOOL_BIN_DIR / PIP_CACHE_DIR / HF_HOME 等环境变量；
-#   3. 持久化到当前用户环境变量（写入用户 PATH），并同步依赖、启动 WebUI。
+#   3. 持久化到当前用户环境变量（写入用户 PATH）；
+#   4. 官方源失败时改用国内镜像同步依赖，调用更多环境配置模块
+#      `python -m moremtqe.setup`（PyTorch 后端、模型文件等），然后启动 WebUI。
 #
 # 直接运行（不启动 WebUI，仅配置 uv 环境）示例：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\start.ps1 `
@@ -17,6 +19,12 @@ param(
     [switch]$SkipInstall,
     [switch]$SkipSync,
     [switch]$SkipLaunch,
+    [Alias("SkipTorchBootstrap")]
+    [switch]$SkipSetup,
+    [switch]$ForceTorchReinstall,
+    [string]$TorchProfile = "",
+    [string]$TorchVersion = "",
+    [switch]$SkipModels,
     [switch]$ConfigureOnly
 )
 
@@ -25,6 +33,7 @@ $ErrorActionPreference = "Stop"
 if ($ConfigureOnly) {
     $SkipSync = $true
     $SkipLaunch = $true
+    $SkipSetup = $true
 }
 
 $script:ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
@@ -125,6 +134,73 @@ function New-UvDirectories {
     }
 }
 
+function Find-SystemPython {
+    $command = Get-Command python -ErrorAction SilentlyContinue
+    if ($null -ne $command) {
+        $exe = $null
+        if ($command.Source) { $exe = $command.Source }
+        elseif ($command.Path) { $exe = $command.Path }
+        if ($exe -and (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            return @($exe)
+        }
+    }
+    $py = Get-Command py -ErrorAction SilentlyContinue
+    if ($null -ne $py) {
+        $exe = $null
+        if ($py.Source) { $exe = $py.Source }
+        elseif ($py.Path) { $exe = $py.Path }
+        if ($exe -and (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            return @($exe, "-3")
+        }
+    }
+    return $null
+}
+
+function Install-UvFromMirror {
+    param([Parameter(Mandatory = $true)]$Layout)
+    $pythonCommand = @(Find-SystemPython)
+    if ($pythonCommand.Count -eq 0 -or $null -eq $pythonCommand[0]) {
+        throw "未找到可用的系统 Python，无法从 PyPI 镜像安装 uv"
+    }
+    $pythonExe = $pythonCommand[0]
+    $pythonPrefixArgs = @()
+    if ($pythonCommand.Count -gt 1) {
+        $pythonPrefixArgs = @($pythonCommand[1..($pythonCommand.Count - 1)])
+    }
+    $mirrors = @(
+        "https://pypi.tuna.tsinghua.edu.cn/simple",
+        "https://mirrors.aliyun.com/pypi/simple/"
+    )
+    $lastError = ""
+    foreach ($mirror in $mirrors) {
+        $tempDir = Join-Path ([IO.Path]::GetTempPath()) ("moremtqe-uv-wheel-" + [Guid]::NewGuid().ToString("N"))
+        try {
+            New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+            Write-Host "[MoreMTQE] 官方安装脚本失败，改从 PyPI 镜像安装 uv：$mirror" -ForegroundColor Yellow
+            & $pythonExe @pythonPrefixArgs -m pip install --disable-pip-version-check --no-deps --target $tempDir --index-url $mirror uv 2>&1 | Out-Host
+            if ($LASTEXITCODE -ne 0) {
+                throw "pip 安装 uv 失败，退出码 $LASTEXITCODE"
+            }
+            $candidate = Join-Path (Join-Path $tempDir "bin") "uv.exe"
+            if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+                $candidate = Join-Path $tempDir "uv.exe"
+            }
+            if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+                throw "镜像源安装完成但未找到 uv.exe"
+            }
+            $installed = Join-Path $Layout.BinDir "uv.exe"
+            Copy-Item -LiteralPath $candidate -Destination $installed -Force
+            return $installed
+        } catch {
+            $lastError = $_.Exception.Message
+            Write-Host "[MoreMTQE] 镜像源 $mirror 安装 uv 失败：$lastError" -ForegroundColor Yellow
+        } finally {
+            Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    throw "所有 PyPI 镜像均无法安装 uv：$lastError"
+}
+
 function Install-Uv {
     param([Parameter(Mandatory = $true)]$Layout)
     $installerUrl = "https://astral.sh/uv/install.ps1"
@@ -136,6 +212,7 @@ function Install-Uv {
     $installerPath = Join-Path ([IO.Path]::GetTempPath()) ("moremtqe-uv-install-" + [Guid]::NewGuid().ToString("N") + ".ps1")
     $oldInstallDir = $env:UV_INSTALL_DIR
     $oldNoModifyPath = $env:UV_NO_MODIFY_PATH
+    $officialError = $null
     try {
         try {
             [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -150,7 +227,8 @@ function Install-Uv {
             throw "uv 安装脚本退出码 $LASTEXITCODE"
         }
     } catch {
-        throw "uv 下载或安装失败：$($_.Exception.Message)。请检查网络连接，或先手动安装 uv 后重新运行。"
+        $officialError = $_.Exception.Message
+        Write-Host "[MoreMTQE] uv 官方安装源失败：$officialError" -ForegroundColor Yellow
     } finally {
         if ($null -eq $oldInstallDir) {
             Remove-Item Env:UV_INSTALL_DIR -ErrorAction SilentlyContinue
@@ -166,9 +244,118 @@ function Install-Uv {
     }
     $installed = Join-Path $Layout.BinDir "uv.exe"
     if (-not (Test-Path -LiteralPath $installed -PathType Leaf)) {
+        try {
+            $installed = Install-UvFromMirror -Layout $Layout
+        } catch {
+            $mirrorError = $_.Exception.Message
+            throw "uv 下载或安装失败。官方源：$officialError；镜像源：$mirrorError。请检查网络连接，或先手动安装 uv 后重新运行。"
+        }
+    }
+    if (-not (Test-Path -LiteralPath $installed -PathType Leaf)) {
         throw "uv 安装完成但未找到可执行文件：$installed"
     }
     return $installed
+}
+
+function Invoke-MoreMtqeUvSync {
+    param(
+        [Parameter(Mandatory = $true)][string]$UvExe,
+        [Parameter(Mandatory = $true)][string]$ProjectRoot
+    )
+    $syncArgs = @("sync", "--inexact", "--no-install-package", "torch")
+    Write-Host "[MoreMTQE] 正在同步 Python 环境（uv sync，官方 PyPI 优先）..." -ForegroundColor Cyan
+    & $UvExe @syncArgs
+    if ($LASTEXITCODE -eq 0) {
+        return
+    }
+
+    Write-Host "[MoreMTQE] 官方 PyPI 同步失败，切换国内镜像源重试..." -ForegroundColor Yellow
+    $lockPath = Join-Path $ProjectRoot "uv.lock"
+    $lockBackup = $null
+    if (Test-Path -LiteralPath $lockPath -PathType Leaf) {
+        $lockBackup = [IO.File]::ReadAllBytes($lockPath)
+    }
+    $mirrors = @(
+        "https://pypi.tuna.tsinghua.edu.cn/simple",
+        "https://mirrors.aliyun.com/pypi/simple/"
+    )
+    try {
+        foreach ($mirror in $mirrors) {
+            Write-Host "[MoreMTQE] 使用镜像源：$mirror" -ForegroundColor Cyan
+            & $UvExe @syncArgs --default-index $mirror
+            if ($LASTEXITCODE -eq 0) {
+                return
+            }
+            Write-Host "[MoreMTQE] 镜像源 $mirror 同步失败。" -ForegroundColor Yellow
+        }
+    } finally {
+        if ($null -ne $lockBackup) {
+            try {
+                [IO.File]::WriteAllBytes($lockPath, $lockBackup)
+            } catch {
+                Write-Host "[MoreMTQE] 恢复 uv.lock 失败：$($_.Exception.Message)" -ForegroundColor Yellow
+            }
+        }
+    }
+    throw "uv sync 在官方源和国内镜像源均失败"
+}
+
+function Test-PythonEnvironmentReady {
+    param(
+        [Parameter(Mandatory = $true)][string]$PythonExe,
+        [Parameter(Mandatory = $true)][string]$ProjectRoot
+    )
+    if (-not (Test-Path -LiteralPath $PythonExe -PathType Leaf)) {
+        return $false
+    }
+    Push-Location -LiteralPath $ProjectRoot
+    try {
+        & $PythonExe -c "import moremtqe" 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    } finally {
+        Pop-Location
+    }
+}
+
+function Invoke-MoreMtqeSetup {
+    param(
+        [Parameter(Mandatory = $true)][string]$PythonExe,
+        [Parameter(Mandatory = $true)][string]$UvExe
+    )
+    $setupArgs = @("-m", "moremtqe.setup", "--uv", $UvExe)
+    if ($NonInteractive) {
+        $setupArgs += "--non-interactive"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($TorchProfile)) {
+        $setupArgs += @("--profile", $TorchProfile)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($TorchVersion)) {
+        $setupArgs += @("--torch-version", $TorchVersion)
+    }
+    if ($ForceTorchReinstall) {
+        $setupArgs += "--force"
+    }
+    if ($SkipModels) {
+        $setupArgs += "--skip-models"
+    }
+    Write-Host ""
+    Write-Host "[MoreMTQE] 正在运行环境配置（PyTorch 后端与模型文件）..." -ForegroundColor Cyan
+    $oldUvExe = $env:MOREMTQE_UV_EXE
+    try {
+        $env:MOREMTQE_UV_EXE = $UvExe
+        & $PythonExe @setupArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "环境配置失败，退出码 $LASTEXITCODE"
+        }
+    } finally {
+        if ($null -eq $oldUvExe) {
+            Remove-Item Env:MOREMTQE_UV_EXE -ErrorAction SilentlyContinue
+        } else {
+            $env:MOREMTQE_UV_EXE = $oldUvExe
+        }
+    }
 }
 
 function Set-MoreMtqeUvEnvironment {
@@ -317,19 +504,32 @@ try {
         Write-Host "[MoreMTQE] 已将 uv 相关环境变量和 PATH 写入当前用户环境变量。" -ForegroundColor Green
     }
 
+    $venvPython = Join-Path $script:ProjectRoot ".venv\Scripts\python.exe"
+
     if (-not $SkipSync) {
         Write-Host ""
-        Write-Host "[MoreMTQE] 正在同步 Python 环境（uv sync）..." -ForegroundColor Cyan
-        & $uvExe sync
-        if ($LASTEXITCODE -ne 0) {
-            throw "uv sync 失败，退出码 $LASTEXITCODE"
+        try {
+            Invoke-MoreMtqeUvSync -UvExe $uvExe -ProjectRoot $script:ProjectRoot
+        } catch {
+            if (Test-PythonEnvironmentReady -PythonExe $venvPython -ProjectRoot $script:ProjectRoot) {
+                Write-Host "[MoreMTQE] 依赖同步失败，但现有 Python 环境仍可用；保留原环境继续启动。" -ForegroundColor Yellow
+            } else {
+                throw
+            }
         }
+    }
+
+    if (-not $SkipSetup) {
+        if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) {
+            throw "未找到项目虚拟环境 Python：$venvPython"
+        }
+        Invoke-MoreMtqeSetup -PythonExe $venvPython -UvExe $uvExe
     }
 
     if (-not $SkipLaunch) {
         Write-Host ""
-        Write-Host "[MoreMTQE] 正在启动 WebUI（uv run moremtqe ui）..." -ForegroundColor Cyan
-        & $uvExe run moremtqe ui
+        Write-Host "[MoreMTQE] 正在启动 WebUI..." -ForegroundColor Cyan
+        & $venvPython -m moremtqe ui
         if ($LASTEXITCODE -ne 0) {
             throw "WebUI 启动失败，退出码 $LASTEXITCODE"
         }

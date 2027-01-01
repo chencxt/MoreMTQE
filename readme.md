@@ -24,10 +24,9 @@ MoreMTQE 是一个用于评估机器翻译质量的项目，当前使用 **无�
 .
 ├── pyproject.toml              # 项目元数据、依赖、脚本入口（uv 唯一依赖来源）
 ├── uv.lock                     # 锁定依赖版本
-├── START_Windows.bat           # Windows 一键入口（自动安装/配置 uv -> uv sync -> 启动 WebUI）
 ├── src/moremtqe/
 │   ├── config.py               # 默认阈值、COMET/MetricX 模型路径与环境变量
-│   ├── download.py             # 模型下载（models/、国内镜像、断点回退）
+│   ├── setup.py                # 统一环境 setup：PyTorch 后端、模型下载、设备选择与运行时状态
 │   ├── formatting.py           # Origin/Translation 文本 -> JSON
 │   ├── comet_metric.py         # COMET（wmt22-cometkiwi-da，无参考译文）
 │   ├── metricx_modeling.py     # MetricX-24 MT5ForRegression 模型头
@@ -38,12 +37,14 @@ MoreMTQE 是一个用于评估机器翻译质量的项目，当前使用 **无�
 │   ├── mcp_server.py           # MCP 服务端 (moremtqe-mcp)
 │   └── webui.py                # Gradio WebUI
 ├── scripts/
-│   ├── windows/start.ps1       # Windows 一键启动/uv 安装与环境变量配置脚本
+│   ├── windows/start.ps1       # Windows 一键启动脚本（uv 配置在脚本内，环境配置调用 setup）
+│   ├── unix/start.sh           # Linux / macOS 一键启动脚本（uv 配置在脚本内，环境配置调用 setup）
 │   └── compat/                 # 旧入口兼容层（main.py / WebUI.py / ...）
 ├── docs/
 │   ├── debug.md                # 历史调试记录
 │   └── images/                 # 文档图片
 ├── examples/example.json       # 示例输入 JSON
+├── .moremtqe/torch/            # 启动器管理的隔离 PyTorch 后端（已加入 .gitignore）
 ├── models/                     # 模型权重与分词器（已加入 .gitignore）
 │   ├── wmt22-cometkiwi-da/
 │   ├── metricx-24-hybrid-large-v2p6-bfloat16/
@@ -67,7 +68,7 @@ MoreMTQE 是一个用于评估机器翻译质量的项目，当前使用 **无�
 - MetricX 分词器只下载 `spiece.model`、`tokenizer_config.json` 等小文件（约 4MB），不会下载 `google/mt5-xl` 仓库中约 45GB 的模型权重。
 - 如果本地 MetricX 目录中包含 `spiece.model`/`tokenizer.json`，会优先使用本地分词器。
 - **国内镜像**：下载默认优先使用 `https://hf-mirror.com`，失败时自动回退到 `https://huggingface.co`。可通过 `--no-mirror` 只用官方源，或通过 `--endpoint` / `MOREMTQE_DOWNLOAD_ENDPOINT` / `HF_ENDPOINT` 指定其他端点。
-- 下载模块：`src/moremtqe/download.py`，对外提供 `download_comet_model`、`download_metricx_model`、`download_metricx_tokenizer`、`download_models` 等函数；首次评估缺少文件时也会自动调用该模块下载。
+- 模型配置与下载逻辑已合并到 `src/moremtqe/setup.py`，对外提供 `download_comet_model`、`download_metricx_model`、`download_metricx_tokenizer`、`download_models` 等函数；`python -m moremtqe.setup` 会在环境配置时检查/自动下载模型，首次评估缺少文件时也会自动调用 setup 中的下载函数。
 
 ```bash
 # 预先下载全部模型到工程目录 `models/`（推荐，失败可重试）
@@ -88,20 +89,75 @@ uv run moremtqe download --comet-dir ./models/wmt22-cometkiwi-da --metricx-dir .
 
 > 旧的 `xlm-roberta-large`（BERTScore/Roberta）权重已删除；`paraphrase-multilingual-mpnet-base-v2`（TST）也不再需要。
 
+## 统一 setup 模块与环境自动配置
+
+原先分散的 PyTorch 自动配置（`torch_bootstrap.py`）、模型自动下载（`download.py`）和运行时设备/路径管理（`runtime.py`）已合并为 `src/moremtqe/setup.py`。后续新增其它环境配置步骤也统一放到该模块中；Windows PowerShell 脚本和 Linux/macOS shell 脚本只负责 uv 安装/环境变量与依赖同步，然后调用 `python -m moremtqe.setup`。
+
+`setup` 当前负责：
+
+1. 检测操作系统、Python 版本、显卡、驱动和计算能力，选择并安装对应的 PyTorch 后端；
+2. 自动选择所选官方源/镜像源上的**最新可用 PyTorch 版本**（不再固定为 `2.7.1`；可用 `--torch-version` 指定版本）；
+3. 先尝试官方源，失败后自动切换国内镜像（清华/阿里云 PyPI 镜像 + 阿里云 PyTorch wheel 镜像）；`uv sync` 同步其它包同样采用“官方源失败 → 国内镜像”；
+4. 将 PyTorch 安装到工程目录下独立的 `.moremtqe/torch/backends/<配置>` 目录，不写入项目 `.venv`；
+5. 在独立子进程中执行自检（导入路径、后端后缀、设备张量运算），通过后才保存选择；
+6. 自检通过后自动卸载项目 `.venv` 中已有的旧 `torch`，并删除 `.moremtqe/torch` 下旧版本/未完成目录，防止多版本膨胀；
+7. 检查并自动下载缺失的 COMET、MetricX 模型权重和分词器到 `models/`；
+8. 后续环境配置步骤可继续加入 setup 的统一入口 `setup_environment(...)`。
+
+覆盖的后端与限制：
+
+| 平台/硬件 | 自动配置 | 说明 |
+| --- | --- | --- |
+| NVIDIA（Windows/Linux） | 按驱动和计算能力选择 `cu118` / `cu126` / `cu128` / `cu130` / `cu132` / `cu134` / `cu135`，自动取所选 index 最新版 | 驱动或架构过低时回退 CPU |
+| Apple Silicon macOS | PyPI 最新版 PyTorch，使用 MPS | 需要 macOS 12.3+；Intel Mac 使用 CPU |
+| Intel Arc / Core Ultra（Windows/Linux） | 官方 XPU index 最新版 | 仅官方支持的新显卡；旧 UHD/Iris 核显回退 CPU |
+| AMD Linux | 按 ROCm 版本 index 使用最新版（`rocm7.2` / `7.1` / `7.0` / `6.4` / `6.3`） | 需要受支持 AMD 显卡及 `/dev/kfd` 驱动 |
+| AMD Windows | AMD 官方 ROCm 7.2.1 直链 wheel（`torch 2.9.1+rocm7.2.1`） | 仅 Windows 11 + Python 3.12 + 官方支持的 RX 7000/9000/Ryzen AI 型号 + Adrenalin 26.2.2+；否则回退 CPU |
+| 无可用 GPU / 不支持硬件 | 官方 CPU index / PyPI 最新版 | 始终可用 |
+
+失败与交互行为：
+
+- **网络中断/下载失败**：新版本安装到独立目录，不会提前删除原有环境；官方源失败自动切换镜像。全部失败时原有环境保持可用；交互模式会继续询问“重试当前版本 / 改用 CPU / 使用原环境 / 重新选择版本”。
+- **中途取消（Ctrl+C）**：保留原环境并清理未完成目录，然后继续询问要安装哪个版本。
+- **非交互启动**（例如 MCP stdio、`--non-interactive`）：自动选择推荐后端；加速后端失败时回退 CPU；仍失败则使用已有环境。
+- **实际设备选择**：运行期按 CUDA/ROCm → Intel XPU → Apple MPS → CPU 顺序选择；CUDA/ROCm/XPU 的 MetricX 优先 bfloat16（失败回退 float32），MPS/CPU 使用 float32。COMET 或 MetricX 单模型在加速设备上失败时单独回退 CPU 并记录到 stderr。
+- **自动卸载**：每次启动都会检查并清理项目 `.venv` 里被重新安装的 `torch`，并删除隔离目录中的旧版本和残留临时目录。
+- **模型失败处理**：setup 默认在模型下载失败时给出警告并继续启动（评分时仍会重试下载）；`--strict-models` 可让该失败返回非零退出码。
+
+查看与管理命令：
+
+```bash
+python -m moremtqe.setup --status                  # 查看 PyTorch 与模型状态（JSON）
+python -m moremtqe.setup --force                   # 重新检测并安装推荐 PyTorch 后端
+python -m moremtqe.setup --profile cpu             # 指定安装 CPU 后端
+python -m moremtqe.setup --torch-version 2.14.1    # 指定 PyTorch 版本（默认最新可用）
+python -m moremtqe.setup --skip-models             # 本次不检查/下载模型
+python -m moremtqe.setup --models comet,metricx    # 只配置指定模型
+python -m moremtqe.setup --non-interactive         # 跳过询问，自动选择推荐项
+```
+
+> 说明：隔离目录中的 PyTorch 运行时依赖已随目标目录安装，旧版本会在切换成功后删除；项目 `.venv` 中不保留 `torch`。在启动器之外手动执行普通 `uv sync` 可能把 PyPI CPU 版 `torch` 临时装回 `.venv`，但下次应用启动/评分前 setup 会自动检测并卸载它。首次配置后建议使用 `uv run --no-sync moremtqe ...`、`.venv\Scripts\python.exe -m moremtqe ...` 或 `.venv/bin/python -m moremtqe ...`。
+
 ## Windows 一键启动（自动安装 uv 并配置环境变量）
 
-直接双击根目录的 `START_Windows.bat` 即可，脚本会自动完成：
+旧的 `START_Windows.bat` 已淘汰。请直接运行 PowerShell 脚本：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\start.ps1
+```
+
+脚本会自动完成：
 
 1. 检测系统中是否已有 uv。
 2. **未安装 uv 时，提示输入 uv 安装路径**（直接回车使用默认 `%LOCALAPPDATA%\uv`）；已安装时显示当前目录，按回车沿用或输入新路径。
-3. 将 uv 安装到 `<uv安装路径>\bin\uv.exe`（未安装时通过官方安装脚本下载）。
-4. 根据该路径自动派生并写入**当前用户环境变量**，用户只需要输入一个 uv 安装路径：
+3. 将 uv 安装到 `<uv安装路径>\bin\uv.exe`（未安装时官方脚本优先，失败后从清华/阿里云 PyPI 镜像安装 uv 包）。
+4. 根据该路径自动派生并写入**当前用户环境变量**：
 
 | 环境变量 | 自动值（均位于所选 uv 路径内） | 用途 |
 | --- | --- | --- |
 | `UV_HOME` | `<uv安装路径>` | 统一根目录 |
 | `UV_INSTALL_DIR` | `<uv安装路径>\bin` | uv 安装目录 |
-| `UV_CACHE_DIR` | `<uv安装路径>\cache` | uv 下载/构建缓存（最容易增长） |
+| `UV_CACHE_DIR` | `<uv安装路径>\cache` | uv 下载/构建缓存 |
 | `UV_PYTHON_INSTALL_DIR` | `<uv安装路径>\uvpython` | uv 托管的 Python 版本 |
 | `UV_PYTHON_BIN_DIR` | `<uv安装路径>\bin` | uv 托管的 Python 可执行文件 |
 | `UV_TOOL_DIR` | `<uv安装路径>\tools` | `uv tool` 安装的工具 |
@@ -110,33 +166,69 @@ uv run moremtqe download --comet-dir ./models/wmt22-cometkiwi-da --metricx-dir .
 | `HF_HOME` | `<uv安装路径>\cache\huggingface` | Hugging Face 缓存 |
 
 5. 自动把 `<uv安装路径>\bin` 加入用户 PATH。
-6. 运行 `uv sync` 同步项目依赖，然后运行 `uv run moremtqe ui` 启动 WebUI。
+6. 运行 `uv sync --inexact --no-install-package torch` 同步其它依赖（官方 PyPI 失败自动切换国内镜像）。
+7. 调用 `python -m moremtqe.setup`：自动配置 PyTorch 后端并检查/下载模型文件。
+8. 使用项目虚拟环境启动 WebUI。
 
-高级用法（可跳过交互或在启动前仅配置 uv 环境）：
+高级用法：
 
 ```powershell
 # 直接指定 uv 安装/数据根目录（不询问），然后启动 WebUI
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\start.ps1 -UvHome D:\Tools\uv
 
-# 仅配置 uv 安装和环境变量，不执行 uv sync、不启动 WebUI
+# 仅配置 uv 安装和环境变量，不同步依赖、不运行 setup、不启动 WebUI
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\start.ps1 -UvHome D:\Tools\uv -ConfigureOnly
 
 # 仅本次会话生效，不写入用户环境变量（测试用）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\start.ps1 -UvHome D:\Tools\uv -NoPersist -ConfigureOnly
+
+# 强制重新检测 PyTorch / 指定后端或版本 / 跳过模型或跳过整个 setup
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\start.ps1 -ForceTorchReinstall
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\start.ps1 -TorchProfile cpu
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\start.ps1 -TorchVersion 2.14.1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\start.ps1 -SkipModels
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\start.ps1 -SkipSetup
 ```
 
 说明：
 - 环境变量持久化到“当前用户”，新开的终端会直接生效，uv 的缓存、Python、工具等都会落在所选 uv 路径内。
-- 项目虚拟环境仍默认位于工程目录的 `.venv`（标准 uv 项目布局）；如希望虚拟环境也放进 uv 目录，可在终端设置 `UV_PROJECT_ENVIRONMENT=<uv安装路径>\envs\MoreMTQE` 后再执行 `uv sync`（该变量影响所有 uv 项目，不建议全局持久化）。
-- 网络受限时可通过环境变量 `MOREMTQE_UV_INSTALLER_URL` 指定 uv 安装脚本地址（默认 `https://astral.sh/uv/install.ps1`）。
+- 项目虚拟环境仍默认位于工程目录的 `.venv`；如希望虚拟环境也放进 uv 目录，可设置 `UV_PROJECT_ENVIRONMENT=<uv安装路径>\envs\MoreMTQE`。
+- 网络受限时可通过 `MOREMTQE_UV_INSTALLER_URL` 指定 uv 安装脚本地址（默认 `https://astral.sh/uv/install.ps1`）；官方脚本失败时会自动从镜像安装 uv 包。
+- `-SkipTorchBootstrap` 仍作为 `-SkipSetup` 的别名保留。
+- `-NonInteractive` 模式下不询问 PyTorch 后端，自动使用推荐版本并支持 CPU/原环境回退。
+
+## Linux / macOS 一键启动
+
+```bash
+bash scripts/unix/start.sh
+```
+
+脚本负责安装/配置 uv（官方安装脚本失败自动切换 PyPI 镜像）、将 uv 缓存/Python/工具目录放在所选 uv 目录内、同步依赖（官方 PyPI 失败切换国内镜像），然后调用 `python -m moremtqe.setup` 配置 PyTorch 后端和模型，最后启动 WebUI。
+
+常用参数：
+
+```bash
+bash scripts/unix/start.sh --uv-home ~/.local/share/uv
+bash scripts/unix/start.sh --non-interactive
+bash scripts/unix/start.sh --torch-profile cpu
+bash scripts/unix/start.sh --torch-version 2.14.1
+bash scripts/unix/start.sh --skip-models
+bash scripts/unix/start.sh --skip-setup
+bash scripts/unix/start.sh --configure-only
+bash scripts/unix/start.sh --skip-launch
+```
 
 ## 使用 uv 安装与运行（手动）
 
 ```bash
-# 1. 安装/同步环境（会创建 .venv 并生成/使用 uv.lock）
-uv sync
+# 1. 安装/同步其它依赖，并由 setup 配置 PyTorch 后端与模型文件
+uv sync --inexact --no-install-package torch
+python -m moremtqe.setup
 
-# 2. 下载模型权重/分词器到工程目录（可选；首次 evaluate 缺文件时也会自动下载）
+# 若直接使用 uv run，可加 --no-sync 避免每次同步又把 CPU 版 torch 装回 .venv
+# uv run --no-sync moremtqe evaluate
+
+# 2. 单独下载/重新下载模型权重或分词器（可选；setup 和首次 evaluate 也会自动处理）
 uv run moremtqe download
 
 # 3. 格式化 Origin.txt + Translation.txt -> formatted_translations.json
@@ -345,7 +437,7 @@ uv run moremtqe mcp --transport streamable-http --host 127.0.0.1 --port 8000
 - **方向**：越低越好；量程 0~25（模型裁剪范围），常用范围 0~8。
 - **通过条件**：qualified `score-MetricX <= metricx_threshold`（默认 5.0）；excellent `score-MetricX <= excellent_metricx_threshold`（默认 2.5）。
 - **推理格式**：使用官方无参考 QE 输入 `source: <原文> candidate: <译文>`，最大输入长度 1536 tokens。
-- **首次运行**：若目录 `models/metricx-24-hybrid-large-v2p6-bfloat16` 和分词器目录 `models/mt5-xl` 缺失/不完整，会通过 `download.py` 自动下载约 2.5GB 模型和约 4MB 分词器文件到工程目录 `models/`，默认优先使用 `hf-mirror.com` 国内镜像，失败自动回退 `huggingface.co`。
+- **首次运行**：若目录 `models/metricx-24-hybrid-large-v2p6-bfloat16` 和分词器目录 `models/mt5-xl` 缺失/不完整，会通过 `setup.py` 自动下载约 2.5GB 模型和约 4MB 分词器文件到工程目录 `models/`，默认优先使用 `hf-mirror.com` 国内镜像，失败自动回退 `huggingface.co`。
 
 ### 指标返回元数据
 

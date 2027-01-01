@@ -79,7 +79,7 @@ def _pairs_to_dicts(pairs: list[TranslationPair] | None) -> list[dict[str, Any]]
 @mcp.tool()
 def moremtqe_info() -> dict[str, Any]:
     """Return MoreMTQE capabilities, default dual-metric thresholds, and model paths."""
-    from moremtqe.download import endpoint_candidates, get_model_targets
+    from moremtqe.setup import endpoint_candidates, get_model_targets
 
     targets = get_model_targets()
     return {
@@ -159,9 +159,9 @@ def download_models(
     fallback to ``https://huggingface.co``. ``models`` accepts ``all``,
     ``comet``, ``metricx``, ``tokenizer``, or a comma-separated combination.
     """
-    import moremtqe.download as download_module
+    import moremtqe.setup as setup_module
 
-    return download_module.download_models(
+    return setup_module.download_models(
         models=models,
         endpoint=endpoint,
         use_mirror=use_mirror,
@@ -569,6 +569,9 @@ def run_server(
     port: int = 8000,
 ) -> None:
     """Start the MCP server with the requested transport."""
+    from moremtqe.setup import ensure_runtime_for_scoring
+
+    ensure_runtime_for_scoring(stream=sys.stderr)
     if transport == "stdio":
         _run_stdio_sync()
         return
