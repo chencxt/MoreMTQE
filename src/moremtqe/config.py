@@ -10,6 +10,13 @@ DEFAULT_COMET_MODEL = "wmt22-cometkiwi-da"
 DEFAULT_METRICX_MODEL = "metricx-24-hybrid-large-v2p6-bfloat16"
 DEFAULT_METRICX_TOKENIZER = "mt5-xl"
 
+# MCP server defaults: Streamable HTTP on all interfaces so both local
+# (127.0.0.1) and LAN clients can connect with the same running server.
+DEFAULT_MCP_TRANSPORT = "streamable-http"
+DEFAULT_MCP_HOST = "0.0.0.0"
+DEFAULT_MCP_PORT = 8000
+DEFAULT_MCP_PATH = "/mcp"
+
 # Raw MetricX regression predictions are clipped to this range [0, 25].
 METRICX_RAW_MAX_ERROR = 25.0
 

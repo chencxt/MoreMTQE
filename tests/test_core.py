@@ -434,6 +434,95 @@ def test_mcp_server_tools_registered():
     assert "score_similarity" not in tool_names
 
 
+def test_mcp_defaults_to_streamable_http_for_local_and_lan(monkeypatch):
+    from moremtqe import mcp_server
+
+    captured = []
+
+    def fake_run_server(**kwargs):
+        captured.append(kwargs)
+
+    monkeypatch.setattr(mcp_server, "run_server", fake_run_server)
+    mcp_server.main([])
+    mcp_server.main(["--transport", "stdio"])
+    assert captured == [
+        {"transport": "streamable-http", "host": "0.0.0.0", "port": 8000},
+        {"transport": "stdio", "host": "0.0.0.0", "port": 8000},
+    ]
+
+
+def test_cli_mcp_defaults_to_streamable_http(monkeypatch):
+    from typer.testing import CliRunner
+
+    from moremtqe import mcp_server, setup
+    from moremtqe.cli import app
+
+    captured = []
+    monkeypatch.setattr(setup, "ensure_runtime_for_scoring", lambda **kwargs: None)
+    monkeypatch.setattr(mcp_server, "run_server", lambda **kwargs: captured.append(kwargs))
+    runner = CliRunner()
+    result = runner.invoke(app, ["mcp"])
+    assert result.exit_code == 0, result.output
+    assert captured[-1] == {
+        "transport": "streamable-http",
+        "host": "0.0.0.0",
+        "port": 8000,
+    }
+    result = runner.invoke(app, ["mcp", "--transport", "stdio"])
+    assert result.exit_code == 0, result.output
+    assert captured[-1]["transport"] == "stdio"
+
+
+def test_mcp_http_defaults_allow_lan_and_local(monkeypatch, capsys):
+    from moremtqe import mcp_server, setup
+
+    assert mcp_server.mcp.settings.host == "0.0.0.0"
+    assert mcp_server.mcp.settings.port == 8000
+    lan_security = mcp_server.transport_security_for_host("0.0.0.0")
+    assert lan_security.enable_dns_rebinding_protection is False
+    loopback_security = mcp_server.transport_security_for_host("127.0.0.1")
+    assert loopback_security.enable_dns_rebinding_protection is True
+    assert "localhost:*" in loopback_security.allowed_hosts
+
+    monkeypatch.setattr(setup, "ensure_runtime_for_scoring", lambda **kwargs: None)
+    monkeypatch.setattr(mcp_server, "_detect_lan_ip", lambda: "192.168.1.23")
+    run_calls = []
+    monkeypatch.setattr(mcp_server.mcp, "run", lambda **kwargs: run_calls.append(kwargs))
+    original_security = mcp_server.mcp.settings.transport_security
+    try:
+        mcp_server.run_server(port=8123)
+        assert run_calls[-1] == {"transport": "streamable-http"}
+        settings = mcp_server.mcp.settings
+        assert settings.host == "0.0.0.0"
+        assert settings.port == 8123
+        assert settings.transport_security is not None
+        assert settings.transport_security.enable_dns_rebinding_protection is False
+        banner = capsys.readouterr().err
+        assert "http://127.0.0.1:8123/mcp" in banner
+        assert "http://192.168.1.23:8123/mcp" in banner
+
+        mcp_server.run_server(transport="streamable-http", host="127.0.0.1", port=8124)
+        assert mcp_server.mcp.settings.transport_security.enable_dns_rebinding_protection is True
+        assert "仅本机访问" in capsys.readouterr().err
+    finally:
+        mcp_server.mcp.settings.host = "0.0.0.0"
+        mcp_server.mcp.settings.port = 8000
+        mcp_server.mcp.settings.transport_security = original_security
+
+
+def test_info_exposes_default_mcp_server_settings():
+    from moremtqe import service
+
+    info = service.build_info()
+    mcp_info = info["mcp_server"]
+    assert mcp_info["default_transport"] == "streamable-http"
+    assert mcp_info["default_host"] == "0.0.0.0"
+    assert mcp_info["default_port"] == 8000
+    assert mcp_info["local_url"] == "http://127.0.0.1:8000/mcp"
+    assert mcp_info["lan_url_template"] == "http://<LAN-IP>:8000/mcp"
+    assert mcp_info["stdio_compatibility_command"] == "moremtqe mcp --transport stdio"
+
+
 def test_mcp_info_and_analyze_expose_thresholds_and_metric_metadata():
     from moremtqe.mcp_server import analyze_scores as mcp_analyze_scores
     from moremtqe.mcp_server import moremtqe_info

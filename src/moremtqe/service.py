@@ -17,6 +17,10 @@ from moremtqe import __version__, formatting, pipeline, scoring
 from moremtqe.config import (
     DEFAULT_EXCELLENT_METRICX_THRESHOLD,
     DEFAULT_EXCELLENT_PASS_THRESHOLD,
+    DEFAULT_MCP_HOST,
+    DEFAULT_MCP_PATH,
+    DEFAULT_MCP_PORT,
+    DEFAULT_MCP_TRANSPORT,
     DEFAULT_METRICX_THRESHOLD,
     DEFAULT_PASS_THRESHOLD,
     get_metric_metadata,
@@ -116,6 +120,15 @@ def build_info() -> dict[str, Any]:
         ),
         "tools": list(TOOL_NAMES),
         "commands": list(CLI_COMMANDS),
+        "mcp_server": {
+            "default_transport": DEFAULT_MCP_TRANSPORT,
+            "default_host": DEFAULT_MCP_HOST,
+            "default_port": DEFAULT_MCP_PORT,
+            "streamable_http_path": DEFAULT_MCP_PATH,
+            "local_url": f"http://127.0.0.1:{DEFAULT_MCP_PORT}{DEFAULT_MCP_PATH}",
+            "lan_url_template": f"http://<LAN-IP>:{DEFAULT_MCP_PORT}{DEFAULT_MCP_PATH}",
+            "stdio_compatibility_command": "moremtqe mcp --transport stdio",
+        },
     }
 
 

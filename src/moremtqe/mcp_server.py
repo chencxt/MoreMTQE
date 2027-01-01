@@ -1,12 +1,15 @@
 """MCP server exposing MoreMTQE reference-free dual-metric tools to agents.
 
-Run with stdio (default, for MCP clients):
+Runs Streamable HTTP by default, bound to ``0.0.0.0:8000`` so one server
+accepts both local and LAN clients:
     moremtqe-mcp
     moremtqe mcp
+Local endpoint:  http://127.0.0.1:8000/mcp
+LAN endpoint:    http://<lan-ip>:8000/mcp
 
-Run as streamable HTTP:
-    moremtqe mcp --transport streamable-http --host 127.0.0.1 --port 8000
-The HTTP endpoint is then ``http://<host>:<port>/mcp``.
+Local stdio remains available as a compatibility transport for older clients:
+    moremtqe-mcp --transport stdio
+    moremtqe mcp --transport stdio
 
 Tool implementations delegate to :mod:`moremtqe.service`, which is shared with
 the CLI so both interfaces return the same payloads.
@@ -17,11 +20,13 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import socket
 import sys
 from typing import Any, Literal
 
 import anyio
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.version import LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS
 from pydantic import BaseModel, Field
 
@@ -30,6 +35,10 @@ from moremtqe.comet_metric import score_comet as _score_comet
 from moremtqe.config import (
     DEFAULT_EXCELLENT_METRICX_THRESHOLD,
     DEFAULT_EXCELLENT_PASS_THRESHOLD,
+    DEFAULT_MCP_HOST,
+    DEFAULT_MCP_PATH,
+    DEFAULT_MCP_PORT,
+    DEFAULT_MCP_TRANSPORT,
     DEFAULT_METRICX_THRESHOLD,
     DEFAULT_PASS_THRESHOLD,
 )
@@ -58,6 +67,8 @@ mcp = FastMCP(
         "project models/ directory (domestic mirror hf-mirror.com first). "
         "Scores are guidance only; final quality should be checked by a human."
     ),
+    host=DEFAULT_MCP_HOST,
+    port=DEFAULT_MCP_PORT,
 )
 
 
@@ -409,12 +420,108 @@ def _run_stdio_sync() -> None:
             )
 
 
+def transport_security_for_host(host: str) -> TransportSecuritySettings:
+    """Choose DNS-rebinding protection based on the HTTP bind address.
+
+    Loopback-only binding keeps strict localhost Host/Origin validation. LAN
+    binding (``0.0.0.0``, ``::`` or a LAN IP) must accept requests addressed to
+    the machine's LAN address as well as ``127.0.0.1``, so host checking is
+    disabled for those bindings.
+    """
+    normalized = host.strip().lower()
+    if normalized in {"127.0.0.1", "localhost", "::1"}:
+        return TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=[
+                "127.0.0.1",
+                "127.0.0.1:*",
+                "localhost",
+                "localhost:*",
+                "[::1]",
+                "[::1]:*",
+            ],
+            allowed_origins=[
+                "http://127.0.0.1",
+                "http://127.0.0.1:*",
+                "http://localhost",
+                "http://localhost:*",
+                "http://[::1]",
+                "http://[::1]:*",
+            ],
+        )
+    return TransportSecuritySettings(enable_dns_rebinding_protection=False)
+
+
+def _is_lan_ipv4(address: str) -> bool:
+    """Return True for RFC 1918 private LAN IPv4 addresses."""
+    try:
+        parts = [int(part) for part in address.split(".")]
+    except ValueError:
+        return False
+    if len(parts) != 4 or any(part < 0 or part > 255 for part in parts):
+        return False
+    return (
+        parts[0] == 10
+        or (parts[0] == 192 and parts[1] == 168)
+        or (parts[0] == 172 and 16 <= parts[1] <= 31)
+    )
+
+
+def _detect_lan_ip() -> str | None:
+    """Best-effort detection of a LAN IPv4 address (prefers hostname resolution)."""
+    candidates: list[str] = []
+    try:
+        infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+        candidates.extend(info[4][0] for info in infos)
+    except OSError:
+        pass
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("10.255.255.255", 1))
+            candidates.append(probe.getsockname()[0])
+    except OSError:
+        pass
+    for address in candidates:
+        if _is_lan_ipv4(address):
+            return address
+    return None
+
+
+def format_http_banner(
+    transport: str,
+    host: str,
+    port: int,
+    *,
+    lan_ip: str | None = None,
+) -> str:
+    """Return the stderr startup banner listing local and LAN endpoints."""
+    path = "/sse" if transport == "sse" else DEFAULT_MCP_PATH
+    normalized = host.strip().lower()
+    lines = [f"[moremtqe] MCP 服务启动中：{transport}，监听 {host}:{port}"]
+    if normalized in {"0.0.0.0", "::", "*", ""}:
+        lines.append(f"  本机访问：http://127.0.0.1:{port}{path}")
+        if lan_ip:
+            lines.append(f"  局域网访问：http://{lan_ip}:{port}{path}")
+        else:
+            lines.append(f"  局域网访问：http://<本机局域网IP>:{port}{path}")
+    elif normalized in {"127.0.0.1", "localhost", "::1"}:
+        lines.append(f"  仅本机访问：http://127.0.0.1:{port}{path}")
+    else:
+        lines.append(f"  访问地址：http://{host}:{port}{path}")
+    lines.append("  旧客户端本地 stdio 兼容模式：moremtqe mcp --transport stdio")
+    return "\n".join(lines)
+
+
 def run_server(
-    transport: Literal["stdio", "sse", "streamable-http"] = "stdio",
-    host: str = "127.0.0.1",
-    port: int = 8000,
+    transport: Literal["stdio", "sse", "streamable-http"] = DEFAULT_MCP_TRANSPORT,
+    host: str = DEFAULT_MCP_HOST,
+    port: int = DEFAULT_MCP_PORT,
 ) -> None:
-    """Start the MCP server with the requested transport."""
+    """Start the MCP server with the requested transport.
+
+    Defaults to Streamable HTTP bound to all interfaces (local + LAN). The
+    legacy synchronous stdio loop is kept for compatibility only.
+    """
     from moremtqe.setup import ensure_runtime_for_scoring
 
     ensure_runtime_for_scoring(stream=sys.stderr)
@@ -423,19 +530,38 @@ def run_server(
         return
     mcp.settings.host = host
     mcp.settings.port = port
+    mcp.settings.transport_security = transport_security_for_host(host)
+    lan_ip = _detect_lan_ip() if host.strip().lower() in {"0.0.0.0", "::", "*", ""} else None
+    print(
+        format_http_banner(transport, host, port, lan_ip=lan_ip),
+        file=sys.stderr,
+        flush=True,
+    )
     mcp.run(transport=transport)
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="MoreMTQE MCP server")
+    parser = argparse.ArgumentParser(description="MoreMTQE MCP server (Streamable HTTP by default)")
     parser.add_argument(
         "--transport",
-        choices=["stdio", "sse", "streamable-http"],
-        default="stdio",
-        help="MCP transport (default: stdio)",
+        choices=["streamable-http", "sse", "stdio"],
+        default=DEFAULT_MCP_TRANSPORT,
+        help=(
+            "MCP transport (default: streamable-http; stdio is kept for local "
+            "client compatibility)"
+        ),
     )
-    parser.add_argument("--host", default="127.0.0.1", help="HTTP host for sse/streamable-http")
-    parser.add_argument("--port", type=int, default=8000, help="HTTP port for sse/streamable-http")
+    parser.add_argument(
+        "--host",
+        default=DEFAULT_MCP_HOST,
+        help="HTTP bind host (default: 0.0.0.0, allows local and LAN access)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=DEFAULT_MCP_PORT,
+        help="HTTP port (default: 8000)",
+    )
     args = parser.parse_args(argv)
     run_server(transport=args.transport, host=args.host, port=args.port)
 

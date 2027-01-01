@@ -17,6 +17,9 @@ from moremtqe import service
 from moremtqe.config import (
     DEFAULT_EXCELLENT_METRICX_THRESHOLD,
     DEFAULT_EXCELLENT_PASS_THRESHOLD,
+    DEFAULT_MCP_HOST,
+    DEFAULT_MCP_PORT,
+    DEFAULT_MCP_TRANSPORT,
     DEFAULT_METRICX_THRESHOLD,
     DEFAULT_PASS_THRESHOLD,
 )
@@ -406,16 +409,31 @@ def ui_cmd(
 
 @app.command("mcp")
 def mcp_cmd(
-    transport: str = typer.Option("stdio", "--transport", help="stdio | sse | streamable-http"),
-    host: str = typer.Option("127.0.0.1", "--host", help="HTTP 监听地址（sse/streamable-http）"),
-    port: int = typer.Option(8000, "--port", help="HTTP 监听端口（sse/streamable-http）"),
+    transport: str = typer.Option(
+        DEFAULT_MCP_TRANSPORT,
+        "--transport",
+        help=(
+            "streamable-http（默认，本机与局域网可同时访问） | sse | "
+            "stdio（仅旧客户端本地兼容）"
+        ),
+    ),
+    host: str = typer.Option(
+        DEFAULT_MCP_HOST,
+        "--host",
+        help="HTTP 监听地址；默认 0.0.0.0 同时允许 127.0.0.1 与局域网访问，仅本机可设 127.0.0.1",
+    ),
+    port: int = typer.Option(
+        DEFAULT_MCP_PORT,
+        "--port",
+        help="HTTP 监听端口（默认 8000，端点 /mcp）",
+    ),
 ) -> None:
-    """Start the MCP server for agent integration."""
+    """Start the MCP server (Streamable HTTP by default; stdio for legacy clients)."""
     from moremtqe.mcp_server import run_server
     from moremtqe.setup import ensure_runtime_for_scoring
 
     if transport not in ("stdio", "sse", "streamable-http"):
-        raise typer.BadParameter("transport 必须是 stdio、sse 或 streamable-http")
+        raise typer.BadParameter("transport 必须是 streamable-http、sse 或 stdio")
     ensure_runtime_for_scoring(stream=sys.stderr)
     run_server(transport=transport, host=host, port=port)
 
