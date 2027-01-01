@@ -50,11 +50,11 @@ MoreMTQE 使用 **无参考双模型** 进行机器翻译质量估计（QE），
 - 除双模型判定外，结果还保留 COMET 辅助标记 `below_interval`（`score-COMET < 平均值 - 总体标准差`），用于发现相对低分句。
 
 <p align="center">
-  <img src="docs/images/eval-score-model.png" alt="双模型质量判定区域示意图：COMETKiwi 与 MetricX 的高质量通过与模型分歧区域" width="620">
+  <img src="docs/images/eval-score-model-normalized.png" alt="归一化后的双阈值判定区域：横轴 COMETKiwi、纵轴 MetricX 归一化分数，标出 qualified 与 excellent 两对阈值" width="780">
 </p>
 
 <p align="center">
-  <sub>📐 双模型质量判定区域示意：图中以原始 MetricX 误差 M（越低越好）展示，分界示例为 C=0.85、M=2.0；本项目实际计算使用归一化分数 <code>S_M = 1 - M/25</code>，两档默认阈值以上表为准。</sub>
+  <sub>📐 归一化双阈值判定区域：横轴 <code>score-COMET</code>、纵轴 <code>score-MetricX</code>（<code>S_M = 1 - M/25</code>，均为越高越好）；分别标出 qualified（C≥0.75、S_M≥0.80）与 excellent（C≥0.85、S_M≥0.90）两对阈值，右侧副轴为等价原始误差 M。</sub>
 </p>
 
 - 每套阈值对都独立记录通过/未通过项，单句结果同时保留 `qualified` 与 `excellent` 子对象，并附带英文 `interpretation` 字段解释判定档位。
