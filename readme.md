@@ -1,7 +1,18 @@
 
----
+<p align="center">
+  <img src="docs/images/moremtqe-logo.svg" alt="MoreMTQE logo: reference-free MT quality estimation, MCP ready" width="460">
+</p>
 
 # MoreMTQE：更易用的机器翻译质量评估（Machine Translation Quality Estimation）方案
+
+<p align="center">
+  <strong>🤖 AI Agent 友好</strong> · <strong>🔌 可直接对接 MCP 服务接口</strong><br>
+  <sub>🚀 无参考机器翻译 QE · 🎯 COMETKiwi + MetricX-24 双模型独立判定 · 🧩 CLI / MCP / WebUI / Python API 一致体验</sub>
+</p>
+
+> 🤖 **AI Agent 友好，可直接对接 MCP 服务接口！**
+>
+> MoreMTQE 内置完整的 **MCP（Model Context Protocol）服务端**，提供 8 个可直接调用的工具；CLI 与 MCP 共用同一套操作与 JSON 返回结构，AI Agent、自动化流水线与人工使用都可以无缝接入。
 
 MoreMTQE 是一个用于评估机器翻译质量的项目，当前使用 **无参考双模型** 进行机器翻译质量估计（QE）：
 
@@ -18,7 +29,17 @@ MoreMTQE 是一个用于评估机器翻译质量的项目，当前使用 **无�
 >
 > 阈值参数只是调试后门，默认值一般保持不变；可通过 CLI/MCP/WebUI/Python API 调整；两个指标的阈值均支持 `0～1` 或 `0～100` 百分比写法。
 
-## 项目结构
+## 🖼️ 实际评估案例
+
+<p align="center">
+  <img src="docs/images/2027-01-01_215219.png" alt="MoreMTQE 实际评估截图：通过 CLI 对两个译文进行 COMET 与 MetricX 双模型评估并选出更优译文" width="900">
+</p>
+
+<p align="center">
+  <sub>📸 实测截图：调用本工程 CLI 对两个候选译文进行 COMET + MetricX 双模型评估，并依据指标选出更优译文；CLI 与 MCP 使用同一套评分与判定逻辑。</sub>
+</p>
+
+## 🧭 项目结构
 
 ```text
 .
@@ -56,7 +77,7 @@ MoreMTQE 是一个用于评估机器翻译质量的项目，当前使用 **无�
 └── outputINFO.json             # 评估结果示例/默认输出
 ```
 
-## 模型文件
+## 📦 模型文件
 
 所有模型权重与分词器默认下载到**工程目录下的 `models/` 目录**（不是 C 盘 `~/.cache/huggingface`），可通过环境变量或下载命令参数覆盖：
 
@@ -90,7 +111,7 @@ uv run moremtqe download --comet-dir ./models/wmt22-cometkiwi-da --metricx-dir .
 
 > 旧的 `xlm-roberta-large`（BERTScore/Roberta）权重已删除；`paraphrase-multilingual-mpnet-base-v2`（TST）也不再需要。
 
-## 统一 setup 模块与环境自动配置
+## ⚙️ 统一 setup 模块与环境自动配置
 
 原先分散的 PyTorch 自动配置（`torch_bootstrap.py`）、模型自动下载（`download.py`）和运行时设备/路径管理（`runtime.py`）已合并为 `src/moremtqe/setup.py`。后续新增其它环境配置步骤也统一放到该模块中；Windows PowerShell 脚本和 Linux/macOS shell 脚本只负责 uv 安装/环境变量与依赖同步，然后调用 `python -m moremtqe.setup`。
 
@@ -139,7 +160,7 @@ python -m moremtqe.setup --non-interactive         # 跳过询问，自动选择
 
 > 说明：隔离目录中的 PyTorch 运行时依赖已随目标目录安装，旧版本会在切换成功后删除；项目 `.venv` 中不保留 `torch`。在启动器之外手动执行普通 `uv sync` 可能把 PyPI CPU 版 `torch` 临时装回 `.venv`，但下次应用启动/评分前 setup 会自动检测并卸载它。首次配置后建议使用 `uv run --no-sync moremtqe ...`、`.venv\Scripts\python.exe -m moremtqe ...` 或 `.venv/bin/python -m moremtqe ...`。
 
-## Windows 一键启动（自动安装 uv 并配置环境变量）
+## 🪟 Windows 一键启动（自动安装 uv 并配置环境变量）
 
 旧的 `START_Windows.bat` 已淘汰。请直接运行 PowerShell 脚本：
 
@@ -198,7 +219,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\start.ps1 -S
 - `-SkipTorchBootstrap` 仍作为 `-SkipSetup` 的别名保留。
 - `-NonInteractive` 模式下不询问 PyTorch 后端，自动使用推荐版本并支持 CPU/原环境回退。
 
-## Linux / macOS 一键启动
+## 🐧 Linux / macOS 一键启动
 
 ```bash
 bash scripts/unix/start.sh
@@ -219,7 +240,7 @@ bash scripts/unix/start.sh --configure-only
 bash scripts/unix/start.sh --skip-launch
 ```
 
-## 使用 uv 安装与运行（手动）
+## 🚀 使用 uv 安装与运行（手动）
 
 ```bash
 # 1. 安装/同步其它依赖，并由 setup 配置 PyTorch 后端与模型文件
@@ -286,7 +307,7 @@ uv run moremtqe info
 - 返回的分析结果包含 `metrics` 元数据：`description`（简短英文说明）、`direction`、`range`（量程）与 `typical_range`（常用范围）。
 - 旧脚本兼容层已整理到 `scripts/compat/`：`uv run python scripts/compat/WebUI.py`、`uv run python scripts/compat/main.py`、`uv run python scripts/compat/format_txt_to_json.py`。
 
-## CLI / MCP 统一接口
+## 🔌 CLI / MCP 统一接口
 
 CLI 与 MCP 共用 `src/moremtqe/service.py` 中的同一套操作和 JSON 返回结构，便于 release 自动化测试与 Agent 集成：
 
@@ -315,11 +336,11 @@ uv run pytest
 uv run ruff check .
 ```
 
-## MCP 接口（供 Agent 调用评估）
+## 🤖 MCP 接口（供 Agent 调用评估）
 
 服务端启动时不加载模型，首次调用评分工具时才懒加载并缓存 COMET / MetricX 模型（进程内复用）。
 
-### 传输方式
+### 🚚 传输方式
 
 1. **stdio（推荐给本地 Agent 客户端）**
 
@@ -355,7 +376,7 @@ uv run moremtqe mcp --transport streamable-http --host 127.0.0.1 --port 8000
 
 端点：`http://127.0.0.1:8000/mcp`（也支持 `--transport sse`）。
 
-### MCP 工具列表
+### 🧰 MCP 工具列表
 
 | 工具 | 作用 | 是否需要模型 |
 | --- | --- | --- |
@@ -460,7 +481,7 @@ uv run moremtqe mcp --transport streamable-http --host 127.0.0.1 --port 8000
 - 默认模型目录相对仓库根（`models/`）解析；MCP 服务从其他目录启动也能找到默认模型。
 - 旧版仅含 `score-COMET` 的结果文件仍可用于 `analyze_scores`，但会标记为 `metricx_enabled: false` 并提示重新评估以获得双模型判定。
 
-## 评分与判定说明
+## 📊 评分与判定说明
 
 ### ✅ COMET（wmt22-cometkiwi-da）
 - **用途**：无参考机器翻译质量评估，衡量译文准确度/质量，句子级、段落级质量打分。
@@ -524,7 +545,7 @@ uv run moremtqe mcp --transport streamable-http --host 127.0.0.1 --port 8000
 
 ⚠️ **重要提示**：最终得分与判定**仅供参考**，不代表 WARNING/FAIL 句子一定翻译有误，也不代表 EXCELLENT/QUALIFIED 句子完全没有问题，请结合人工检查综合判断。
 
-## 最终得分说明
+## ⚠️ 最终得分说明
 
 - `EXCELLENT`：两个指标都达到严格阈值对（默认 COMET >= 0.85 且 MetricX >= 0.90）。
 - `QUALIFIED`：达到 qualified 阈值对（默认 COMET >= 0.75 且 MetricX >= 0.80），但未完全达到 excellent。
