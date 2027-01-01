@@ -10,12 +10,18 @@ DEFAULT_COMET_MODEL = "wmt22-cometkiwi-da"
 DEFAULT_METRICX_MODEL = "metricx-24-hybrid-large-v2p6-bfloat16"
 DEFAULT_METRICX_TOKENIZER = "mt5-xl"
 
+# Raw MetricX regression predictions are clipped to this range [0, 25].
+METRICX_RAW_MAX_ERROR = 25.0
+
 # Qualified tier (pass) thresholds: current default judgement.
+# MetricX scores are normalized via S_M = 1 - raw_error / 25, so the
+# normalized-score thresholds are 0.80 (raw error <= 5.0) and 0.90
+# (raw error <= 2.5). Both metrics are higher-is-better on a 0~1 scale.
 DEFAULT_QUALIFIED_PASS_THRESHOLD = 0.75
-DEFAULT_QUALIFIED_METRICX_THRESHOLD = 5.0
+DEFAULT_QUALIFIED_METRICX_THRESHOLD = 0.80
 # Excellent tier thresholds: stricter pair judged together with qualified.
 DEFAULT_EXCELLENT_PASS_THRESHOLD = 0.85
-DEFAULT_EXCELLENT_METRICX_THRESHOLD = 2.5
+DEFAULT_EXCELLENT_METRICX_THRESHOLD = 0.90
 
 # Backward-compatible aliases for the qualified tier defaults.
 DEFAULT_PASS_THRESHOLD = DEFAULT_QUALIFIED_PASS_THRESHOLD
@@ -42,26 +48,26 @@ METRIC_INFO = {
     "metricx": {
         "score_key": "score-MetricX",
         "description": (
-            "MetricX: translation error score; lower is better; "
-            "range 0-25, typical 0-8."
+            "MetricX: normalized translation quality score (S_M = 1 - M/25, where M is "
+            "the raw error score); higher is better; range 0-1, typical 0.68-1.0."
         ),
-        "direction": "lower_is_better",
-        "range": [0.0, 25.0],
-        "typical_range": [0.0, 8.0],
+        "direction": "higher_is_better",
+        "range": [0.0, 1.0],
+        "typical_range": [0.68, 1.0],
+        "normalization": "1 - M/25",
     },
 }
 
 
 def get_metric_metadata() -> dict[str, dict[str, object]]:
     """Return fresh metric metadata including description, range and typical range."""
-    return {
-        name: {
-            **info,
-            "range": list(info["range"]),
-            "typical_range": list(info["typical_range"]),
-        }
-        for name, info in METRIC_INFO.items()
-    }
+    metadata: dict[str, dict[str, object]] = {}
+    for name, info in METRIC_INFO.items():
+        item = dict(info)
+        item["range"] = list(info["range"])
+        item["typical_range"] = list(info["typical_range"])
+        metadata[name] = item
+    return metadata
 
 
 def project_root() -> Path:

@@ -1,4 +1,8 @@
-"""Command line interface for MoreMTQE (reference-free dual-metric QE)."""
+"""Command line interface for MoreMTQE (reference-free dual-metric QE).
+
+Data commands print the same JSON payloads returned by the corresponding MCP
+tools. Both interfaces delegate to :mod:`moremtqe.service`.
+"""
 
 from __future__ import annotations
 
@@ -9,20 +13,26 @@ from typing import Any
 
 import typer
 
-from moremtqe import __version__
+from moremtqe import service
 from moremtqe.config import (
     DEFAULT_EXCELLENT_METRICX_THRESHOLD,
     DEFAULT_EXCELLENT_PASS_THRESHOLD,
     DEFAULT_METRICX_THRESHOLD,
     DEFAULT_PASS_THRESHOLD,
-    get_metric_metadata,
 )
 
 app = typer.Typer(
     name="moremtqe",
-    help="MoreMTQE: reference-free MT quality estimation with COMET + MetricX dual-metric gating.",
+    help=(
+        "MoreMTQE: reference-free MT quality estimation with COMET + MetricX "
+        "dual-metric gating. Data commands emit unified JSON payloads shared with MCP."
+    ),
     no_args_is_help=True,
     add_completion=False,
+)
+
+_INPUT_HELP = (
+    "输入 JSON (包含 translations 列表)；未提供时读取 Origin/Translation 文本"
 )
 
 
@@ -36,41 +46,43 @@ def _print_json(data: Any) -> None:
         typer.echo(text)
 
 
-@app.command()
+def _parse_translations_json(value: str | None) -> list[dict[str, Any]] | None:
+    if value is None:
+        return None
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise typer.BadParameter(f"translations JSON 解析失败：{exc}") from exc
+    if isinstance(parsed, dict) and isinstance(parsed.get("translations"), list):
+        parsed = parsed["translations"]
+    if not isinstance(parsed, list):
+        raise typer.BadParameter("translations JSON 必须是对象列表")
+    return parsed
+
+
+def _input_kwargs(
+    *,
+    translations_json: str | None,
+    input_file: Path | None,
+    origin_text: str | None,
+    translation_text: str | None,
+    origin_file: Path,
+    translation_file: Path,
+) -> dict[str, Any]:
+    translations = _parse_translations_json(translations_json)
+    if translations is not None:
+        return {"translations": translations}
+    if origin_text is not None or translation_text is not None:
+        return {"origin_text": origin_text, "translation_text": translation_text}
+    if input_file is not None:
+        return {"input_file": input_file}
+    return {"origin_file": origin_file, "translation_file": translation_file}
+
+
+@app.command("info")
 def info() -> None:
     """Show default thresholds, COMET/MetricX model paths, and usage hints."""
-    from moremtqe.setup import endpoint_candidates, get_model_targets
-
-    targets = get_model_targets()
-    _print_json(
-        {
-            "version": __version__,
-            "mode": "reference-free QE (dual-metric gating: qualified/excellent)",
-            "default_thresholds": {
-                "qualified": {
-                    "pass_threshold": DEFAULT_PASS_THRESHOLD,
-                    "metricx_threshold": DEFAULT_METRICX_THRESHOLD,
-                },
-                "excellent": {
-                    "pass_threshold": DEFAULT_EXCELLENT_PASS_THRESHOLD,
-                    "metricx_threshold": DEFAULT_EXCELLENT_METRICX_THRESHOLD,
-                },
-            },
-            "default_pass_threshold": DEFAULT_PASS_THRESHOLD,
-            "default_metricx_threshold": DEFAULT_METRICX_THRESHOLD,
-            "default_excellent_pass_threshold": DEFAULT_EXCELLENT_PASS_THRESHOLD,
-            "default_excellent_metricx_threshold": DEFAULT_EXCELLENT_METRICX_THRESHOLD,
-            "metrics": get_metric_metadata(),
-            "model_paths": {
-                "comet": targets["comet"]["path"],
-                "metricx": targets["metricx"]["path"],
-                "metricx_tokenizer": targets["tokenizer"]["path"],
-            },
-            "models_ready": {name: entry["ready"] for name, entry in targets.items()},
-            "download_endpoints": endpoint_candidates(),
-            "commands": ["download", "ui", "format", "evaluate", "analyze", "mcp", "info"],
-        }
-    )
+    _print_json(service.build_info())
 
 
 @app.command("download")
@@ -101,10 +113,8 @@ def download_cmd(
     force_download: bool = typer.Option(False, "--force", help="强制重新下载已存在的模型"),
 ) -> None:
     """Download COMET/MetricX weights and tokenizer into the project models directory."""
-    from moremtqe.setup import download_models
-
-    result = download_models(
-        models,
+    result = service.download_models(
+        models=models,
         comet_dir=comet_dir,
         metricx_dir=metricx_dir,
         tokenizer_dir=tokenizer_dir,
@@ -118,33 +128,55 @@ def download_cmd(
 @app.command("format")
 def format_cmd(
     origin_file: Path = typer.Option(Path("Origin.txt"), "--origin", "-o", help="原文文本文件"),
-    translation_file: Path = typer.Option(Path("Translation.txt"), "--translation", "-t", help="译文文本文件"),
+    translation_file: Path = typer.Option(
+        Path("Translation.txt"), "--translation", "-t", help="译文文本文件"
+    ),
+    origin_text: str | None = typer.Option(None, "--origin-text", help="内联原文文本（每行一句）"),
+    translation_text: str | None = typer.Option(
+        None, "--translation-text", help="内联译文文本（每行一句）"
+    ),
     output_file: Path = typer.Option(
         Path("formatted_translations.json"), "--output", "-O", help="输出 JSON 文件"
     ),
-    no_language_detection: bool = typer.Option(False, "--no-language-detection", help="跳过语言检测"),
+    detect_languages: bool = typer.Option(
+        True,
+        "--detect-languages/--no-language-detection",
+        help="是否检测语言（默认检测；--no-language-detection 跳过）",
+    ),
 ) -> None:
-    """Convert Origin.txt / Translation.txt into formatted_translations.json."""
-    from moremtqe.formatting import format_to_json
-
-    data = format_to_json(
-        origin_file,
-        translation_file,
-        output_file=output_file,
-        detect_languages=not no_language_detection,
-    )
-    typer.echo(f"JSON file has been created successfully: {output_file}")
-    typer.echo(f"count={len(data['translations'])}")
+    """Convert Origin.txt / Translation.txt into formatted_translations.json and print JSON."""
+    if origin_text is not None or translation_text is not None:
+        result = service.format_translations(
+            origin_text=origin_text,
+            translation_text=translation_text,
+            output_file=output_file,
+            detect_languages=detect_languages,
+        )
+    else:
+        result = service.format_translations(
+            origin_file=origin_file,
+            translation_file=translation_file,
+            output_file=output_file,
+            detect_languages=detect_languages,
+        )
+    _print_json(result)
 
 
 @app.command("evaluate")
 def evaluate_cmd(
-    input_file: Path | None = typer.Option(
-        None, "--input", "-i", help="输入 JSON (包含 translations 列表)；未提供时读取 Origin/Translation 文本"
+    input_file: Path | None = typer.Option(None, "--input", "-i", help=_INPUT_HELP),
+    origin_file: Path = typer.Option(
+        Path("Origin.txt"), "--origin", "-o", help="原文文件（未指定 --input 时使用）"
     ),
-    origin_file: Path = typer.Option(Path("Origin.txt"), "--origin", "-o", help="原文文件（未指定 --input 时使用）"),
     translation_file: Path = typer.Option(
         Path("Translation.txt"), "--translation", "-t", help="译文文件（未指定 --input 时使用）"
+    ),
+    origin_text: str | None = typer.Option(None, "--origin-text", help="内联原文文本（每行一句）"),
+    translation_text: str | None = typer.Option(
+        None, "--translation-text", help="内联译文文本（每行一句）"
+    ),
+    translations_json: str | None = typer.Option(
+        None, "--translations-json", help="内联 translations JSON 数组（与 MCP translations 对应）"
     ),
     output_file: Path = typer.Option(Path("outputINFO.json"), "--output", "-O", help="输出评分 JSON 文件"),
     pass_threshold: float = typer.Option(
@@ -157,7 +189,10 @@ def evaluate_cmd(
         DEFAULT_METRICX_THRESHOLD,
         "--metricx-threshold",
         "--qualified-metricx-threshold",
-        help="qualified（合格）MetricX 阈值：score-MetricX <= 阈值才通过；范围 0~25，默认 5.0",
+        help=(
+            "qualified（合格）MetricX 阈值：归一化 score-MetricX >= 阈值才通过"
+            "（S_M = 1 - M/25）；支持 0~1 或 0~100，默认 0.80（80%，等价原始误差 M <= 5.0）"
+        ),
     ),
     excellent_pass_threshold: float = typer.Option(
         DEFAULT_EXCELLENT_PASS_THRESHOLD,
@@ -167,7 +202,10 @@ def evaluate_cmd(
     excellent_metricx_threshold: float = typer.Option(
         DEFAULT_EXCELLENT_METRICX_THRESHOLD,
         "--excellent-metricx-threshold",
-        help="excellent（优秀）MetricX 阈值：score-MetricX <= 阈值才通过；范围 0~25，默认 2.5",
+        help=(
+            "excellent（优秀）MetricX 阈值：归一化 score-MetricX >= 阈值才通过"
+            "（S_M = 1 - M/25）；支持 0~1 或 0~100，默认 0.90（90%，等价原始误差 M <= 2.5）"
+        ),
     ),
     comet_model: str | None = typer.Option(None, "--comet-model", help="COMET 模型目录"),
     metricx_model: str | None = typer.Option(
@@ -180,48 +218,42 @@ def evaluate_cmd(
     metricx_batch_size: int | None = typer.Option(
         None, "--metricx-batch-size", help="MetricX 批处理大小（可选，默认 1）"
     ),
-    no_items: bool = typer.Option(False, "--no-items", help="终端只打印摘要，不打印逐句结果"),
+    include_items: bool = typer.Option(
+        True, "--include-items/--no-items", help="是否在返回结果中包含逐句条目（--no-items 仅保留摘要）"
+    ),
 ) -> None:
-    """Score translations with reference-free COMET + MetricX and write outputINFO.json."""
-    from moremtqe.formatting import format_to_json
-    from moremtqe.pipeline import evaluate_translations, resolve_translations_input
-    from moremtqe.scoring import analyze_scores
-    from moremtqe.setup import ensure_runtime_for_scoring
-
-    ensure_runtime_for_scoring(stream=sys.stderr)
-
-    if input_file is not None:
-        translations, extra = resolve_translations_input(input_file=input_file)
-    else:
-        data = format_to_json(origin_file, translation_file)
-        translations, extra = resolve_translations_input(translations=data["translations"])
-        extra = {key: value for key, value in data.items() if key != "translations"}
-
-    result = evaluate_translations(
-        translations,
+    """Score translations with reference-free COMET + MetricX and print unified JSON."""
+    source = _input_kwargs(
+        translations_json=translations_json,
+        input_file=input_file,
+        origin_text=origin_text,
+        translation_text=translation_text,
+        origin_file=origin_file,
+        translation_file=translation_file,
+    )
+    payload = service.evaluate_translations(
+        **source,
+        output_file=output_file,
+        pass_threshold=pass_threshold,
+        metricx_threshold=metricx_threshold,
+        excellent_pass_threshold=excellent_pass_threshold,
+        excellent_metricx_threshold=excellent_metricx_threshold,
         comet_model=comet_model,
         metricx_model=metricx_model,
         metricx_tokenizer=metricx_tokenizer,
         batch_size=batch_size,
         metricx_batch_size=metricx_batch_size,
-        output_file=output_file,
-        extra=extra,
+        include_items=include_items,
     )
-    analysis = analyze_scores(
-        result["translations"],
-        pass_threshold=pass_threshold,
-        metricx_threshold=metricx_threshold,
-        excellent_pass_threshold=excellent_pass_threshold,
-        excellent_metricx_threshold=excellent_metricx_threshold,
-        include_items=not no_items,
-    )
-    typer.echo(f"已生成文件：{output_file}")
-    _print_json(analysis)
+    _print_json(payload)
 
 
 @app.command("analyze")
 def analyze_cmd(
-    input_file: Path = typer.Option(Path("outputINFO.json"), "--input", "-i", help="评分 JSON 文件"),
+    input_file: Path = typer.Option(Path("outputINFO.json"), "--input", "-i", "--file-path", help="评分 JSON 文件"),
+    translations_json: str | None = typer.Option(
+        None, "--translations-json", help="内联 translations JSON 数组（与 MCP translations 对应）"
+    ),
     pass_threshold: float = typer.Option(
         DEFAULT_PASS_THRESHOLD,
         "--pass-threshold",
@@ -232,7 +264,10 @@ def analyze_cmd(
         DEFAULT_METRICX_THRESHOLD,
         "--metricx-threshold",
         "--qualified-metricx-threshold",
-        help="qualified（合格）MetricX 阈值：score-MetricX <= 阈值才通过；范围 0~25，默认 5.0",
+        help=(
+            "qualified（合格）MetricX 阈值：归一化 score-MetricX >= 阈值才通过"
+            "（S_M = 1 - M/25）；支持 0~1 或 0~100，默认 0.80（80%）"
+        ),
     ),
     excellent_pass_threshold: float = typer.Option(
         DEFAULT_EXCELLENT_PASS_THRESHOLD,
@@ -242,26 +277,117 @@ def analyze_cmd(
     excellent_metricx_threshold: float = typer.Option(
         DEFAULT_EXCELLENT_METRICX_THRESHOLD,
         "--excellent-metricx-threshold",
-        help="excellent（优秀）MetricX 阈值：score-MetricX <= 阈值才通过；范围 0~25，默认 2.5",
+        help=(
+            "excellent（优秀）MetricX 阈值：归一化 score-MetricX >= 阈值才通过"
+            "（S_M = 1 - M/25）；支持 0~1 或 0~100，默认 0.90（90%）"
+        ),
     ),
-    no_items: bool = typer.Option(False, "--no-items", help="只输出摘要与未通过条目"),
+    include_items: bool = typer.Option(
+        True, "--include-items/--no-items", help="是否包含逐句条目（--no-items 仅保留摘要）"
+    ),
 ) -> None:
     """Analyze existing COMET + MetricX result JSON without loading models."""
-    from moremtqe.pipeline import resolve_translations_input
-    from moremtqe.scoring import analyze_scores
-
-    translations, extra = resolve_translations_input(input_file=input_file)
-    analysis = analyze_scores(
-        translations,
+    translations = _parse_translations_json(translations_json)
+    analysis = service.analyze_scores(
+        translations=translations,
+        input_file=None if translations is not None else input_file,
         pass_threshold=pass_threshold,
         metricx_threshold=metricx_threshold,
         excellent_pass_threshold=excellent_pass_threshold,
         excellent_metricx_threshold=excellent_metricx_threshold,
-        include_items=not no_items,
+        include_items=include_items,
     )
-    if extra:
-        analysis["language_detection"] = extra.get("language_detection")
     _print_json(analysis)
+
+
+@app.command("score-comet")
+def score_comet_cmd(
+    input_file: Path | None = typer.Option(None, "--input", "-i", help=_INPUT_HELP),
+    origin_file: Path = typer.Option(
+        Path("Origin.txt"), "--origin", "-o", help="原文文件（未指定 --input 时使用）"
+    ),
+    translation_file: Path = typer.Option(
+        Path("Translation.txt"), "--translation", "-t", help="译文文件（未指定 --input 时使用）"
+    ),
+    origin_text: str | None = typer.Option(None, "--origin-text", help="内联原文文本（每行一句）"),
+    translation_text: str | None = typer.Option(
+        None, "--translation-text", help="内联译文文本（每行一句）"
+    ),
+    translations_json: str | None = typer.Option(
+        None, "--translations-json", help="内联 translations JSON 数组（与 MCP translations 对应）"
+    ),
+    comet_model: str | None = typer.Option(None, "--comet-model", help="COMET 模型目录"),
+    batch_size: int | None = typer.Option(None, "--batch-size", help="COMET 批处理大小（可选）"),
+) -> None:
+    """Compute reference-free COMET scores only and print unified JSON."""
+    source = _input_kwargs(
+        translations_json=translations_json,
+        input_file=input_file,
+        origin_text=origin_text,
+        translation_text=translation_text,
+        origin_file=origin_file,
+        translation_file=translation_file,
+    )
+    payload = service.score_comet(
+        **source,
+        model_directory=comet_model,
+        batch_size=batch_size,
+    )
+    _print_json(payload)
+
+
+@app.command("score-metricx")
+def score_metricx_cmd(
+    input_file: Path | None = typer.Option(None, "--input", "-i", help=_INPUT_HELP),
+    origin_file: Path = typer.Option(
+        Path("Origin.txt"), "--origin", "-o", help="原文文件（未指定 --input 时使用）"
+    ),
+    translation_file: Path = typer.Option(
+        Path("Translation.txt"), "--translation", "-t", help="译文文件（未指定 --input 时使用）"
+    ),
+    origin_text: str | None = typer.Option(None, "--origin-text", help="内联原文文本（每行一句）"),
+    translation_text: str | None = typer.Option(
+        None, "--translation-text", help="内联译文文本（每行一句）"
+    ),
+    translations_json: str | None = typer.Option(
+        None, "--translations-json", help="内联 translations JSON 数组（与 MCP translations 对应）"
+    ),
+    metricx_model: str | None = typer.Option(
+        None, "--metricx-model", help="MetricX 模型目录或 Hugging Face 仓库 ID"
+    ),
+    metricx_tokenizer: str | None = typer.Option(
+        None, "--metricx-tokenizer", help="MetricX 分词器（默认 google/mt5-xl）"
+    ),
+    metricx_batch_size: int | None = typer.Option(
+        None, "--metricx-batch-size", help="MetricX 批处理大小（可选，默认 1）"
+    ),
+) -> None:
+    """Compute normalized reference-free MetricX scores (S_M = 1 - M/25) and print JSON."""
+    source = _input_kwargs(
+        translations_json=translations_json,
+        input_file=input_file,
+        origin_text=origin_text,
+        translation_text=translation_text,
+        origin_file=origin_file,
+        translation_file=translation_file,
+    )
+    payload = service.score_metricx(
+        **source,
+        model_directory=metricx_model,
+        tokenizer_name=metricx_tokenizer,
+        batch_size=metricx_batch_size,
+    )
+    _print_json(payload)
+
+
+@app.command("read-results")
+def read_results_cmd(
+    input_file: Path = typer.Option(
+        Path("outputINFO.json"), "--input", "-i", "--file-path", help="要读取的结果 JSON 文件"
+    ),
+) -> None:
+    """Read a MoreMTQE JSON result file and print unified JSON."""
+    _print_json(service.read_results(file_path=input_file))
 
 
 @app.command("ui")
@@ -292,6 +418,25 @@ def mcp_cmd(
         raise typer.BadParameter("transport 必须是 stdio、sse 或 streamable-http")
     ensure_runtime_for_scoring(stream=sys.stderr)
     run_server(transport=transport, host=host, port=port)
+
+
+# Hidden aliases mirroring MCP tool names for release/test ergonomics.
+for _alias, _command in (
+    ("moremtqe-info", info),
+    ("moremtqe_info", info),
+    ("download-models", download_cmd),
+    ("download_models", download_cmd),
+    ("format-translations", format_cmd),
+    ("format_translations", format_cmd),
+    ("evaluate-translations", evaluate_cmd),
+    ("evaluate_translations", evaluate_cmd),
+    ("analyze-scores", analyze_cmd),
+    ("analyze_scores", analyze_cmd),
+    ("score_comet", score_comet_cmd),
+    ("score_metricx", score_metricx_cmd),
+    ("read_results", read_results_cmd),
+):
+    app.command(_alias, hidden=True)(_command)
 
 
 def main() -> None:

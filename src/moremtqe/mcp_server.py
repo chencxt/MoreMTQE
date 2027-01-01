@@ -7,6 +7,9 @@ Run with stdio (default, for MCP clients):
 Run as streamable HTTP:
     moremtqe mcp --transport streamable-http --host 127.0.0.1 --port 8000
 The HTTP endpoint is then ``http://<host>:<port>/mcp``.
+
+Tool implementations delegate to :mod:`moremtqe.service`, which is shared with
+the CLI so both interfaces return the same payloads.
 """
 
 from __future__ import annotations
@@ -15,7 +18,6 @@ import argparse
 import contextlib
 import json
 import sys
-from pathlib import Path
 from typing import Any, Literal
 
 import anyio
@@ -23,23 +25,15 @@ from mcp.server.fastmcp import FastMCP
 from mcp.shared.version import LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS
 from pydantic import BaseModel, Field
 
-from moremtqe import __version__
+from moremtqe import __version__, service
 from moremtqe.comet_metric import score_comet as _score_comet
 from moremtqe.config import (
     DEFAULT_EXCELLENT_METRICX_THRESHOLD,
     DEFAULT_EXCELLENT_PASS_THRESHOLD,
     DEFAULT_METRICX_THRESHOLD,
     DEFAULT_PASS_THRESHOLD,
-    get_metric_metadata,
-    get_settings,
-    resolve_path,
 )
-from moremtqe.formatting import format_texts_to_json_dict, format_to_json
 from moremtqe.metricx_metric import score_metricx as _score_metricx
-from moremtqe.pipeline import evaluate_translations as _evaluate_translations
-from moremtqe.pipeline import resolve_translations_input
-from moremtqe.scoring import analyze_scores as _analyze_scores
-from moremtqe.scoring import normalize_pass_threshold
 
 mcp = FastMCP(
     "MoreMTQE",
@@ -47,18 +41,21 @@ mcp = FastMCP(
         "Reference-free Machine Translation Quality Estimation toolkit using dual-metric "
         "gating: COMETKiwi (wmt22-cometkiwi-da, higher is better, range 0-1, "
         "typical 0.65-0.95) and MetricX-24 Hybrid Large bfloat16 "
-        "(google/metricx-24-hybrid-large-v2p6-bfloat16, lower is better error score, "
-        "range 0-25, typical 0-8). Every sentence is judged against two threshold pairs "
-        "together: qualified (score-COMET >= 0.75 AND score-MetricX <= 5.0) and "
-        "excellent (score-COMET >= 0.85 AND score-MetricX <= 2.5). Each pair uses the "
-        "same dual-metric gate: PASS when both metrics pass, WARNING when exactly one "
+        "(google/metricx-24-hybrid-large-v2p6-bfloat16, normalized quality score "
+        "S_M = 1 - M/25 where M is the raw error score, higher is better, range 0-1, "
+        "typical 0.68-1.0). Every sentence is judged against two threshold pairs "
+        "together: qualified (score-COMET >= 0.75 AND score-MetricX >= 0.80; equivalent "
+        "to raw MetricX error M <= 5.0) and excellent (score-COMET >= 0.85 AND "
+        "score-MetricX >= 0.90; equivalent to raw MetricX error M <= 2.5). Each pair uses "
+        "the same dual-metric gate: PASS when both metrics pass, WARNING when exactly one "
         "fails, FAIL when both fail. Overall status is EXCELLENT (excellent passes), "
         "QUALIFIED (qualified passes but excellent does not), or the qualified gate's "
         "WARNING/FAIL. Thresholds are configurable for debugging but should normally "
-        "stay at defaults. Use evaluate_translations for end-to-end dual-metric "
-        "scoring, or the individual scoring/analysis tools. Use download_models to "
-        "pre-download COMET/MetricX weights and tokenizer into the project models/ "
-        "directory (domestic mirror hf-mirror.com first). "
+        "stay at defaults; both metrics accept 0~1 ratios or 0~100 percentages. "
+        "No weighted average is used. Use evaluate_translations for end-to-end "
+        "dual-metric scoring, or the individual scoring/analysis tools. Use "
+        "download_models to pre-download COMET/MetricX weights and tokenizer into the "
+        "project models/ directory (domestic mirror hf-mirror.com first). "
         "Scores are guidance only; final quality should be checked by a human."
     ),
 )
@@ -79,76 +76,15 @@ def _pairs_to_dicts(pairs: list[TranslationPair] | None) -> list[dict[str, Any]]
 @mcp.tool()
 def moremtqe_info() -> dict[str, Any]:
     """Return MoreMTQE capabilities, default dual-metric thresholds, and model paths."""
-    from moremtqe.setup import endpoint_candidates, get_model_targets
-
-    targets = get_model_targets()
-    return {
-        "name": "MoreMTQE",
-        "version": __version__,
-        "mode": "reference-free MT quality estimation (QE), dual-metric gating",
-        "metrics": get_metric_metadata(),
-        "metric_metadata": get_metric_metadata(),
-        "default_thresholds": {
-            "qualified": {
-                "pass_threshold": DEFAULT_PASS_THRESHOLD,
-                "metricx_threshold": DEFAULT_METRICX_THRESHOLD,
-            },
-            "excellent": {
-                "pass_threshold": DEFAULT_EXCELLENT_PASS_THRESHOLD,
-                "metricx_threshold": DEFAULT_EXCELLENT_METRICX_THRESHOLD,
-            },
-        },
-        "default_pass_threshold": DEFAULT_PASS_THRESHOLD,
-        "default_metricx_threshold": DEFAULT_METRICX_THRESHOLD,
-        "default_excellent_pass_threshold": DEFAULT_EXCELLENT_PASS_THRESHOLD,
-        "default_excellent_metricx_threshold": DEFAULT_EXCELLENT_METRICX_THRESHOLD,
-        "model_directories": {
-            "comet_model": targets["comet"]["path"],
-            "metricx_model": targets["metricx"]["path"],
-            "metricx_tokenizer": targets["tokenizer"]["path"],
-            "models_ready": {name: entry["ready"] for name, entry in targets.items()},
-            "download_endpoints": endpoint_candidates(),
-            "env_overrides": [
-                "MOREMTQE_COMET_MODEL",
-                "MOREMTQE_METRICX_MODEL",
-                "MOREMTQE_METRICX_TOKENIZER",
-                "MOREMTQE_DOWNLOAD_ENDPOINT",
-                "HF_ENDPOINT",
-            ],
-        },
-        "threshold_rule": (
-            "Every sentence is judged against both pairs using independent dual-metric "
-            "gating. QUALIFIED: score-COMET >= pass_threshold (default 0.75) AND "
-            "score-MetricX <= metricx_threshold (default 5.0). EXCELLENT: "
-            "score-COMET >= excellent_pass_threshold (default 0.85) AND "
-            "score-MetricX <= excellent_metricx_threshold (default 2.5). Each pair "
-            "reports PASS (both pass), WARNING (exactly one fails, failed_metrics and "
-            "message identify it), FAIL (both fail). Overall status: EXCELLENT when the "
-            "excellent pair passes; QUALIFIED when qualified passes but excellent does "
-            "not; otherwise the qualified gate's WARNING/FAIL. Every item includes "
-            "an English interpretation: 'Great job!' for EXCELLENT, 'Not bad' for "
-            "QUALIFIED, and a low-quality-estimate warning for WARNING/FAIL noting "
-            "that low scores mean higher probability of issues, not a confirmed error. "
-            "No weighted average and no score normalization. COMET thresholds accept "
-            "0~1 or 0~100 percentage values; MetricX thresholds are in 0~25. "
-            "below_interval is a supplementary COMET flag: score-COMET < mean - population_std."
-        ),
-        "tools": [
-            "download_models",
-            "evaluate_translations",
-            "format_translations",
-            "score_comet",
-            "score_metricx",
-            "analyze_scores",
-            "read_results",
-            "moremtqe_info",
-        ],
-    }
+    return service.build_info()
 
 
 @mcp.tool()
 def download_models(
     models: str = "all",
+    comet_dir: str | None = None,
+    metricx_dir: str | None = None,
+    tokenizer_dir: str | None = None,
     endpoint: str | None = None,
     use_mirror: bool = True,
     force_download: bool = False,
@@ -159,10 +95,11 @@ def download_models(
     fallback to ``https://huggingface.co``. ``models`` accepts ``all``,
     ``comet``, ``metricx``, ``tokenizer``, or a comma-separated combination.
     """
-    import moremtqe.setup as setup_module
-
-    return setup_module.download_models(
+    return service.download_models(
         models=models,
+        comet_dir=comet_dir,
+        metricx_dir=metricx_dir,
+        tokenizer_dir=tokenizer_dir,
         endpoint=endpoint,
         use_mirror=use_mirror,
         force_download=force_download,
@@ -184,38 +121,14 @@ def format_translations(
     ``origin_file`` + ``translation_file``. Lines must correspond 1:1.
     If ``output_file`` is set, the JSON is written there.
     """
-    if origin_text is not None or translation_text is not None:
-        if origin_text is None or translation_text is None:
-            raise ValueError("origin_text 和 translation_text 必须同时提供")
-        data = format_texts_to_json_dict(
-            origin_text, translation_text, detect_languages=detect_languages
-        )
-        written = None
-        if output_file:
-            written = str(Path(output_file))
-            path = Path(output_file)
-            if path.parent and str(path.parent) not in ("", "."):
-                path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "w", encoding="utf-8") as file:
-                json.dump(data, file, ensure_ascii=False, indent=4)
-    elif origin_file or translation_file:
-        origin_file = origin_file or "Origin.txt"
-        translation_file = translation_file or "Translation.txt"
-        data = format_to_json(
-            origin_file,
-            translation_file,
-            output_file=output_file,
-            detect_languages=detect_languages,
-        )
-        written = str(Path(output_file)) if output_file else None
-    else:
-        raise ValueError("请提供 origin_text+translation_text 或 origin_file+translation_file")
-    return {
-        "count": len(data["translations"]),
-        "language_detection": data.get("language_detection"),
-        "translations": data["translations"],
-        "output_file": written,
-    }
+    return service.format_translations(
+        origin_text=origin_text,
+        translation_text=translation_text,
+        origin_file=origin_file,
+        translation_file=translation_file,
+        output_file=output_file,
+        detect_languages=detect_languages,
+    )
 
 
 @mcp.tool()
@@ -223,6 +136,8 @@ def evaluate_translations(
     translations: list[TranslationPair] | None = None,
     origin_text: str | None = None,
     translation_text: str | None = None,
+    origin_file: str | None = None,
+    translation_file: str | None = None,
     input_file: str | None = None,
     output_file: str | None = None,
     pass_threshold: float | None = DEFAULT_PASS_THRESHOLD,
@@ -241,160 +156,109 @@ def evaluate_translations(
     Input sources (in priority order):
       1. ``translations``: list of {original, translation, num?} pairs
       2. ``origin_text`` + ``translation_text``: raw parallel text, one sentence per line
-      3. ``input_file``: JSON file with a ``translations`` list
+      3. ``origin_file`` + ``translation_file``: parallel text files
+      4. ``input_file``: JSON file with a ``translations`` list
 
-    Each sentence gets raw ``score-COMET`` (higher is better, range 0-1, typical
-    0.65-0.95) and raw ``score-MetricX`` (lower is better error score, range
-    0-25, typical 0-8). Both threshold pairs are judged together using the same
-    independent dual-metric gate:
-      * qualified (defaults): score-COMET >= 0.75 AND score-MetricX <= 5.0
-      * excellent (defaults): score-COMET >= 0.85 AND score-MetricX <= 2.5
+    Each sentence gets ``score-COMET`` (higher is better, range 0-1, typical
+    0.65-0.95) and normalized ``score-MetricX`` (S_M = 1 - M/25 where M is the raw
+    MetricX error score; higher is better, range 0-1, typical 0.68-1.0). Both
+    threshold pairs are judged together using the same independent dual-metric gate:
+      * qualified (defaults): score-COMET >= 0.75 AND score-MetricX >= 0.80
+        (equivalent to raw MetricX error M <= 5.0)
+      * excellent (defaults): score-COMET >= 0.85 AND score-MetricX >= 0.90
+        (equivalent to raw MetricX error M <= 2.5)
     Each pair returns PASS/WARNING/FAIL. Overall status is EXCELLENT, QUALIFIED,
     WARNING, or FAIL. Every returned item includes an English ``interpretation``
     of its tier result: GREAT JOB for excellent, NOT BAD for qualified, and a
     low-quality-estimate explanation (with a higher-probability-not-confirmed-error
-    caveat) for WARNING/FAIL. Thresholds are debug-only overrides and normally
-    stay at defaults. Returned payload includes metric range/typical_range metadata.
-    ``output_file`` is optional; when set, results are written as JSON.
+    caveat) for WARNING/FAIL. Thresholds accept 0~1 or 0~100 percentages and are
+    debug-only overrides that normally stay at defaults. Returned payload includes
+    metric range/typical_range metadata. ``output_file`` is optional; when set,
+    results are written as JSON.
     """
-    items = _pairs_to_dicts(translations)
-    resolved, extra = resolve_translations_input(
-        translations=items,
+    return service.evaluate_translations(
+        translations=_pairs_to_dicts(translations),
         origin_text=origin_text,
         translation_text=translation_text,
+        origin_file=origin_file,
+        translation_file=translation_file,
         input_file=input_file,
-    )
-    result = _evaluate_translations(
-        resolved,
+        output_file=output_file,
+        pass_threshold=pass_threshold,
+        metricx_threshold=metricx_threshold,
+        excellent_pass_threshold=excellent_pass_threshold,
+        excellent_metricx_threshold=excellent_metricx_threshold,
         comet_model=comet_model,
         metricx_model=metricx_model,
         metricx_tokenizer=metricx_tokenizer,
         batch_size=batch_size,
         metricx_batch_size=metricx_batch_size,
-        output_file=output_file,
-        extra=extra,
-    )
-    threshold = normalize_pass_threshold(pass_threshold)
-    excellent_threshold = normalize_pass_threshold(
-        excellent_pass_threshold, DEFAULT_EXCELLENT_PASS_THRESHOLD
-    )
-    analysis = _analyze_scores(
-        result["translations"],
-        pass_threshold=threshold,
-        metricx_threshold=metricx_threshold,
-        excellent_pass_threshold=excellent_threshold,
-        excellent_metricx_threshold=excellent_metricx_threshold,
         include_items=include_items,
     )
-    payload: dict[str, Any] = {
-        "metric": "comet+metricx",
-        "mode": "dual_metric_gating_qualified_excellent",
-        "count": len(result["translations"]),
-        "pass_threshold": threshold,
-        "metricx_threshold": analysis["metricx_threshold"],
-        "excellent_pass_threshold": excellent_threshold,
-        "excellent_metricx_threshold": analysis["excellent_metricx_threshold"],
-        "thresholds": analysis["thresholds"],
-        "metrics": analysis["metrics"],
-        "excellent_count": analysis["excellent_count"],
-        "qualified_count": analysis["qualified_count"],
-        "passed_count": analysis["passed_count"],
-        "warning_count": analysis["warning_count"],
-        "failed_count": analysis["failed_count"],
-        "output_file": result["output_file"],
-        "analysis": analysis,
-    }
-    if include_items:
-        payload["translations"] = result["translations"]
-    return payload
 
 
 @mcp.tool()
 def score_comet(
-    translations: list[TranslationPair],
+    translations: list[TranslationPair] | None = None,
+    origin_text: str | None = None,
+    translation_text: str | None = None,
+    origin_file: str | None = None,
+    translation_file: str | None = None,
+    input_file: str | None = None,
     model_directory: str | None = None,
     batch_size: int | None = None,
 ) -> dict[str, Any]:
     """Compute reference-free COMET scores only.
 
     COMET measures translation accuracy/quality (higher is better, range 0-1,
-    typical 0.65-0.95). Returned payload includes metric metadata.
+    typical 0.65-0.95). Inputs may be inline translations, inline parallel text,
+    parallel text files, or a JSON input file. Returned payload includes metric
+    metadata.
     """
-    items = resolve_translations_input(translations=_pairs_to_dicts(translations))[0]
-    scores = _score_comet(
-        items,
-        model_directory=model_directory if model_directory is not None else get_settings().comet_model,
-        batch_size=batch_size or 8,
+    return service.score_comet(
+        translations=_pairs_to_dicts(translations),
+        origin_text=origin_text,
+        translation_text=translation_text,
+        origin_file=origin_file,
+        translation_file=translation_file,
+        input_file=input_file,
+        model_directory=model_directory,
+        batch_size=batch_size,
+        scorer=_score_comet,
     )
-    score_items = []
-    for item, score in zip(items, scores, strict=True):
-        score_items.append(
-            {
-                "num": item.get("num"),
-                "original": item.get("original"),
-                "translation": item.get("translation"),
-                "score-COMET": score,
-            }
-        )
-    mean = sum(scores) / len(scores) if scores else 0.0
-    metadata = get_metric_metadata()
-    return {
-        "metric": "comet",
-        "description": metadata["comet"]["description"],
-        "direction": "higher_is_better",
-        "range": metadata["comet"]["range"],
-        "typical_range": metadata["comet"]["typical_range"],
-        "metrics": metadata,
-        "count": len(score_items),
-        "mean": mean,
-        "scores": score_items,
-    }
 
 
 @mcp.tool()
 def score_metricx(
-    translations: list[TranslationPair],
+    translations: list[TranslationPair] | None = None,
+    origin_text: str | None = None,
+    translation_text: str | None = None,
+    origin_file: str | None = None,
+    translation_file: str | None = None,
+    input_file: str | None = None,
     model_directory: str | None = None,
     tokenizer_name: str | None = None,
     batch_size: int | None = None,
 ) -> dict[str, Any]:
-    """Compute reference-free MetricX-24 error scores only.
+    """Compute reference-free normalized MetricX-24 scores only.
 
-    MetricX measures translation error (lower is better, range 0-25, typical
-    0-8). Returned payload includes metric metadata.
+    MetricX scores are normalized via S_M = 1 - M/25 where M is the raw error
+    score (higher is better, range 0-1, typical 0.68-1.0). Inputs may be inline
+    translations, inline parallel text, parallel text files, or a JSON input
+    file. Returned payload includes metric metadata.
     """
-    items = resolve_translations_input(translations=_pairs_to_dicts(translations))[0]
-    scores = _score_metricx(
-        items,
-        model_directory=(
-            model_directory if model_directory is not None else get_settings().metricx_model
-        ),
+    return service.score_metricx(
+        translations=_pairs_to_dicts(translations),
+        origin_text=origin_text,
+        translation_text=translation_text,
+        origin_file=origin_file,
+        translation_file=translation_file,
+        input_file=input_file,
+        model_directory=model_directory,
         tokenizer_name=tokenizer_name,
-        batch_size=batch_size or 1,
+        batch_size=batch_size,
+        scorer=_score_metricx,
     )
-    score_items = []
-    for item, score in zip(items, scores, strict=True):
-        score_items.append(
-            {
-                "num": item.get("num"),
-                "original": item.get("original"),
-                "translation": item.get("translation"),
-                "score-MetricX": score,
-            }
-        )
-    mean = sum(scores) / len(scores) if scores else 0.0
-    metadata = get_metric_metadata()
-    return {
-        "metric": "metricx",
-        "description": metadata["metricx"]["description"],
-        "direction": "lower_is_better",
-        "range": metadata["metricx"]["range"],
-        "typical_range": metadata["metricx"]["typical_range"],
-        "metrics": metadata,
-        "count": len(score_items),
-        "mean": mean,
-        "scores": score_items,
-    }
 
 
 @mcp.tool()
@@ -411,50 +275,32 @@ def analyze_scores(
 
     Provide ``translations`` containing score-COMET and score-MetricX, or
     ``input_file`` (defaults to outputINFO.json when neither is provided).
-    Both threshold pairs are judged together with the same independent dual gate:
-    qualified (default score-COMET >= 0.75 AND score-MetricX <= 5.0) and
-    excellent (default score-COMET >= 0.85 AND score-MetricX <= 2.5).
+    Both metrics are higher-is-better 0~1 scores; score-MetricX is normalized
+    from raw error M via S_M = 1 - M/25. Both threshold pairs are judged together
+    with the same independent dual gate:
+    qualified (default score-COMET >= 0.75 AND score-MetricX >= 0.80) and
+    excellent (default score-COMET >= 0.85 AND score-MetricX >= 0.90).
     Overall status is EXCELLENT, QUALIFIED, WARNING, or FAIL. Each item includes
-    an English ``interpretation`` field for the tier result. Thresholds are
-    debug-only overrides and normally stay at defaults. Result includes
-    ``metrics`` metadata with each metric's range and typical_range.
+    an English ``interpretation`` field for the tier result. Thresholds accept
+    0~1 or 0~100 percentages and are debug-only overrides that normally stay at
+    defaults. Result includes ``metrics`` metadata with each metric's range and
+    typical_range.
     """
-    extra: dict[str, Any] = {}
-    if translations:
-        items = translations
-    else:
-        path = input_file or "outputINFO.json"
-        resolved, extra = resolve_translations_input(input_file=path)
-        items = resolved
-    analysis = _analyze_scores(
-        items,
+    return service.analyze_scores(
+        translations=translations,
+        input_file=input_file,
         pass_threshold=pass_threshold,
         metricx_threshold=metricx_threshold,
         excellent_pass_threshold=excellent_pass_threshold,
         excellent_metricx_threshold=excellent_metricx_threshold,
         include_items=include_items,
     )
-    if extra:
-        analysis["language_detection"] = extra.get("language_detection")
-    return analysis
 
 
 @mcp.tool()
 def read_results(file_path: str = "outputINFO.json") -> dict[str, Any]:
     """Read a MoreMTQE JSON result file (for example outputINFO.json)."""
-    path = resolve_path(file_path)
-    if not path.exists():
-        raise FileNotFoundError(f"文件不存在：{file_path} (解析为 {path})")
-    with open(path, encoding="utf-8") as file:
-        data = json.load(file)
-    if not isinstance(data, dict) or not isinstance(data.get("translations"), list):
-        raise ValueError("JSON文件格式错误，期望包含 translations 列表")
-    return {
-        "file_path": str(path),
-        "count": len(data["translations"]),
-        "metrics": get_metric_metadata(),
-        "data": data,
-    }
+    return service.read_results(file_path)
 
 
 def _call_tool_sync(name: str, arguments: dict[str, Any]) -> dict[str, Any]:

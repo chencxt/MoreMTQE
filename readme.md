@@ -6,17 +6,17 @@
 MoreMTQE 是一个用于评估机器翻译质量的项目，当前使用 **无参考双模型** 进行机器翻译质量估计（QE）：
 
 - **COMETKiwi**：`Unbabel/wmt22-cometkiwi-da`，输出 `score-COMET`（翻译准确度/质量分数，量程 0~1，常用 0.65~0.95；越高越好）
-- **MetricX-24**：`google/metricx-24-hybrid-large-v2p6-bfloat16`，输出 `score-MetricX`（翻译误差分数，量程 0~25，常用 0~8；越低越好）
+- **MetricX-24**：`google/metricx-24-hybrid-large-v2p6-bfloat16`，输出归一化后的 `score-MetricX`（由原始误差分数 M 按 `S_M = 1 - M/25` 计算，量程 0~1，常用 0.68~1.0；越高越好）
 
-两个模型独立判定（Dual-Metric Gating），每次同时判定 **qualified（合格）** 与 **excellent（优秀）** 两套阈值对，不做加权平均，不做分数归一化，并开放 **MCP（Model Context Protocol）服务端** 供 AI Agent 调用。
+两个模型独立判定（Dual-Metric Gating），每次同时判定 **qualified（合格）** 与 **excellent（优秀）** 两套阈值对；不做加权平均，MetricX 统一归一化为 `S_M = 1 - M/25`，并开放 **CLI / MCP（Model Context Protocol）** 一致接口供人工与 AI Agent 调用。
 
-> 默认判定规则（每次同时判定两套阈值）：
-> - **qualified（合格）**：`score-COMET >= 0.75` 且 `score-MetricX <= 5.0`
-> - **excellent（优秀）**：`score-COMET >= 0.85` 且 `score-MetricX <= 2.5`
+> 默认判定规则（每次同时判定两套阈值，两个指标均为越高越好、量程 0~1）：
+> - **qualified（合格）**：`score-COMET >= 0.75` 且 `score-MetricX >= 0.80`（等价于原始 MetricX 误差 `M <= 5.0`）
+> - **excellent（优秀）**：`score-COMET >= 0.85` 且 `score-MetricX >= 0.90`（等价于原始 MetricX 误差 `M <= 2.5`）
 > - 每套阈值都使用相同的独立双模型判定：两项都通过 → `PASS`；仅一项未通过 → `WARNING`；两项都未通过 → `FAIL`
 > - 综合状态：excellent 通过 → **EXCELLENT**；否则 qualified 通过 → **QUALIFIED**（未达 excellent）；否则沿用 qualified 的 **WARNING** / **FAIL**
 >
-> 阈值参数只是调试后门，默认值一般保持不变；可通过 CLI/MCP/WebUI/Python API 调整。
+> 阈值参数只是调试后门，默认值一般保持不变；可通过 CLI/MCP/WebUI/Python API 调整；两个指标的阈值均支持 `0~1` 或 `0~100` 百分比写法。
 
 ## 项目结构
 
@@ -30,9 +30,10 @@ MoreMTQE 是一个用于评估机器翻译质量的项目，当前使用 **无�
 │   ├── formatting.py           # Origin/Translation 文本 -> JSON
 │   ├── comet_metric.py         # COMET（wmt22-cometkiwi-da，无参考译文）
 │   ├── metricx_modeling.py     # MetricX-24 MT5ForRegression 模型头
-│   ├── metricx_metric.py       # MetricX-24（无参考 QE）推理评分
+│   ├── metricx_metric.py       # MetricX-24（无参考 QE）推理评分与归一化 S_M=1-M/25
 │   ├── scoring.py              # 双模型独立判定（qualified/excellent 两套阈值）、统计
 │   ├── pipeline.py             # 端到端评估流程
+│   ├── service.py              # CLI 与 MCP 共用的统一操作、参数解析与 JSON 返回结构
 │   ├── cli.py                  # 命令行入口 (moremtqe)
 │   ├── mcp_server.py           # MCP 服务端 (moremtqe-mcp)
 │   └── webui.py                # Gradio WebUI
@@ -234,45 +235,78 @@ uv run moremtqe download
 # 3. 格式化 Origin.txt + Translation.txt -> formatted_translations.json
 uv run moremtqe format
 
-# 4. 运行 COMET + MetricX 评分并输出 outputINFO.json
+# 4. 运行 COMET + MetricX 评分并输出 outputINFO.json（stdout 为统一 JSON）
 uv run moremtqe evaluate
 
 # 可直接从 JSON/文本计算，并调整模型目录/批大小
 uv run moremtqe evaluate --input examples/example.json --output outputINFO.json
 uv run moremtqe evaluate --origin Origin.txt --translation Translation.txt
+uv run moremtqe evaluate --origin-text "你好" --translation-text "Hello"
 uv run moremtqe evaluate --comet-model ./models/wmt22-cometkiwi-da --metricx-model ./models/metricx-24-hybrid-large-v2p6-bfloat16
 uv run moremtqe evaluate --metricx-model google/metricx-24-hybrid-large-v2p6-bfloat16
 uv run moremtqe evaluate --metricx-batch-size 1
 
-# 阈值仅作调试后门（默认 qualified: COMET 0.75 / MetricX 5.0；excellent: COMET 0.85 / MetricX 2.5）
-uv run moremtqe evaluate --pass-threshold 0.75 --metricx-threshold 5.0 --excellent-pass-threshold 0.85 --excellent-metricx-threshold 2.5
+# 阈值仅作调试后门（默认 qualified: COMET 0.75 / MetricX 0.80；excellent: COMET 0.85 / MetricX 0.90）
+uv run moremtqe evaluate --pass-threshold 0.75 --metricx-threshold 0.80 --excellent-pass-threshold 0.85 --excellent-metricx-threshold 0.90
+# 两块阈值均支持 0~1 或 0~100 百分比写法（下面与默认等价）
+uv run moremtqe evaluate --pass-threshold 75 --metricx-threshold 80 --excellent-pass-threshold 85 --excellent-metricx-threshold 90
 
-# 5. 不加载模型，直接分析已有评分结果
+# 5. 单独调用某一指标（与 MCP score_comet / score_metricx 返回结构一致）
+uv run moremtqe score-comet --input examples/example.json
+uv run moremtqe score-metricx --input examples/example.json
+
+# 6. 不加载模型，直接分析已有评分结果
 uv run moremtqe analyze --input outputINFO.json
-uv run moremtqe analyze --input outputINFO.json --pass-threshold 0.9 --metricx-threshold 4.0 --excellent-pass-threshold 0.95 --excellent-metricx-threshold 2.0
+uv run moremtqe analyze --input outputINFO.json --pass-threshold 0.9 --metricx-threshold 0.84 --excellent-pass-threshold 0.95 --excellent-metricx-threshold 0.92
 
-# 6. 启动 Gradio WebUI（默认 http://127.0.0.1:7860）
+# 7. 读取结果文件（与 MCP read_results 一致）
+uv run moremtqe read-results --input outputINFO.json
+
+# 8. 启动 Gradio WebUI（默认 http://127.0.0.1:7860）
 uv run moremtqe ui
 
-# 7. 启动 MCP 服务（详见下文）
+# 9. 启动 MCP 服务（详见下文）
 uv run moremtqe mcp
 uv run moremtqe-mcp
 
-# 8. 查看配置摘要
+# 10. 查看配置摘要（与 MCP moremtqe_info 一致）
 uv run moremtqe info
 ```
 
 说明：
 - 评估保持无参考机器翻译 QE，不需要参考译文。
-- COMET 与 MetricX 独立判定，不做加权平均，不做打分归一化。
-- 每次同时判定两套阈值（均使用相同的独立双模型判定）：
-  - **qualified（合格）**：`pass_threshold`（COMET，默认 `0.75`）与 `metricx_threshold`（MetricX，默认 `5.0`）；`score-COMET >= pass_threshold` 且 `score-MetricX <= metricx_threshold`。
-  - **excellent（优秀）**：`excellent_pass_threshold`（COMET，默认 `0.85`）与 `excellent_metricx_threshold`（MetricX，默认 `2.5`）；`score-COMET >= excellent_pass_threshold` 且 `score-MetricX <= excellent_metricx_threshold`。
-  - COMET 阈值支持 `0~1` 或 `0~100` 百分比写法；MetricX 为误差分数，越低越好，阈值范围 `0~25`。
+- COMET 与 MetricX 独立判定，不做加权平均；MetricX 已按 `S_M = 1 - M/25` 归一化，COMET 保持模型原始分数。
+- 每次同时判定两套阈值（均使用相同的独立双模型判定，两个指标均为越高越好）：
+  - **qualified（合格）**：`pass_threshold`（COMET，默认 `0.75`）与 `metricx_threshold`（MetricX，默认 `0.80`）；`score-COMET >= pass_threshold` 且 `score-MetricX >= metricx_threshold`（等价原始误差 `M <= 5.0`）。
+  - **excellent（优秀）**：`excellent_pass_threshold`（COMET，默认 `0.85`）与 `excellent_metricx_threshold`（MetricX，默认 `0.90`）；`score-COMET >= excellent_pass_threshold` 且 `score-MetricX >= excellent_metricx_threshold`（等价原始误差 `M <= 2.5`）。
+  - COMET 与 MetricX 阈值均支持 `0~1` 或 `0~100` 百分比写法。
   - CLI 的 `--qualified-pass-threshold` / `--qualified-metricx-threshold` 与旧参数 `--pass-threshold` / `--metricx-threshold` 等价（均指 qualified 阈值）。
   - 以上参数是调试后门，正常使用保持默认值即可。
+- 所有数据命令（`info` / `download` / `format` / `evaluate` / `score-comet` / `score-metricx` / `analyze` / `read-results`）在 stdout 输出**纯 JSON**，字段与对应 MCP 工具完全一致；错误与运行日志走 stderr。
 - 返回的分析结果包含 `metrics` 元数据：`description`（简短英文说明）、`direction`、`range`（量程）与 `typical_range`（常用范围）。
 - 旧脚本兼容层已整理到 `scripts/compat/`：`uv run python scripts/compat/WebUI.py`、`uv run python scripts/compat/main.py`、`uv run python scripts/compat/format_txt_to_json.py`。
+
+## CLI / MCP 统一接口
+
+CLI 与 MCP 共用 `src/moremtqe/service.py` 中的同一套操作和 JSON 返回结构，便于 release 自动化测试与 Agent 集成：
+
+| 统一操作（MCP 工具名） | CLI 命令 | 是否需要模型 |
+| --- | --- | --- |
+| `moremtqe_info` | `moremtqe info`（别名 `moremtqe-info` / `moremtqe_info`） | 否 |
+| `download_models` | `moremtqe download`（别名 `download-models` / `download_models`） | 否（需联网） |
+| `format_translations` | `moremtqe format`（别名 `format-translations` / `format_translations`） | 否 |
+| `evaluate_translations` | `moremtqe evaluate`（别名 `evaluate-translations` / `evaluate_translations`） | 是 |
+| `score_comet` | `moremtqe score-comet`（别名 `score_comet`） | 是 |
+| `score_metricx` | `moremtqe score-metricx`（别名 `score_metricx`） | 是 |
+| `analyze_scores` | `moremtqe analyze`（别名 `analyze-scores` / `analyze_scores`） | 否 |
+| `read_results` | `moremtqe read-results`（别名 `read_results`） | 否 |
+| —（服务管理） | `moremtqe ui` / `moremtqe mcp` | — |
+
+统一约定：
+- 输入来源均支持内联 `translations`、内联 `origin_text` + `translation_text`、文本文件 `origin_file` + `translation_file`、JSON 输入文件 `input_file`（CLI 对应 `--translations-json` / `--origin-text` + `--translation-text` / `--origin` + `--translation` / `--input`）。
+- 阈值参数在两端同名：`pass_threshold`、`metricx_threshold`、`excellent_pass_threshold`、`excellent_metricx_threshold`，均支持 `0~1` 或 `0~100` 百分比。
+- `evaluate_translations` 返回的 JSON 在 CLI 与 MCP 中字段一致（`metric` / `mode` / `count` / `thresholds` / `metrics` / 计数 / `output_file` / `analysis` / `translations`）；`include_items` 对应 CLI `--include-items/--no-items`。
+- CLI 数据命令不混入提示文本，便于 `json.loads(stdout)` 直接解析。
 
 开发相关：
 
@@ -332,7 +366,7 @@ uv run moremtqe mcp --transport streamable-http --host 127.0.0.1 --port 8000
 | `read_results` | 读取 `outputINFO.json` 等结果文件（返回指标量程/常用范围元数据） | 否 |
 | `evaluate_translations` | 端到端 COMET + MetricX 评估与 EXCELLENT/QUALIFIED/WARNING/FAIL 判定 | 是 |
 | `score_comet` | 单独计算 COMET（越高越好，量程 0~1，常见 0.65~0.95） | 是 |
-| `score_metricx` | 单独计算 MetricX（越低越好，量程 0~25，常见 0~8） | 是 |
+| `score_metricx` | 单独计算归一化 MetricX（`S_M = 1 - M/25`；越高越好，量程 0~1，常见 0.68~1.0） | 是 |
 
 `evaluate_translations` 调用参数示例：
 
@@ -342,9 +376,9 @@ uv run moremtqe mcp --transport streamable-http --host 127.0.0.1 --port 8000
     {"original": "Hello, world!", "translation": "你好，世界！"}
   ],
   "pass_threshold": 0.75,
-  "metricx_threshold": 5.0,
+  "metricx_threshold": 0.80,
   "excellent_pass_threshold": 0.85,
-  "excellent_metricx_threshold": 2.5
+  "excellent_metricx_threshold": 0.90
 }
 ```
 
@@ -356,8 +390,8 @@ uv run moremtqe mcp --transport streamable-http --host 127.0.0.1 --port 8000
   "mode": "dual_metric_gating_qualified_excellent",
   "count": 1,
   "thresholds": {
-    "qualified": {"pass_threshold": 0.75, "metricx_threshold": 5.0},
-    "excellent": {"pass_threshold": 0.85, "metricx_threshold": 2.5}
+    "qualified": {"pass_threshold": 0.75, "metricx_threshold": 0.80},
+    "excellent": {"pass_threshold": 0.85, "metricx_threshold": 0.90}
   },
   "metrics": {
     "comet": {
@@ -369,10 +403,11 @@ uv run moremtqe mcp --transport streamable-http --host 127.0.0.1 --port 8000
     },
     "metricx": {
       "score_key": "score-MetricX",
-      "description": "MetricX: translation error score; lower is better; range 0-25, typical 0-8.",
-      "direction": "lower_is_better",
-      "range": [0.0, 25.0],
-      "typical_range": [0.0, 8.0]
+      "description": "MetricX: normalized translation quality score (S_M = 1 - M/25, where M is the raw error score); higher is better; range 0-1, typical 0.68-1.0.",
+      "direction": "higher_is_better",
+      "range": [0.0, 1.0],
+      "typical_range": [0.68, 1.0],
+      "normalization": "1 - M/25"
     }
   },
   "excellent_count": 1,
@@ -387,7 +422,7 @@ uv run moremtqe mcp --transport streamable-http --host 127.0.0.1 --port 8000
         "original": "Hello, world!",
         "translation": "你好，世界！",
         "score-COMET": 0.87,
-        "score-MetricX": 1.1,
+        "score-MetricX": 0.956,
         "status": "EXCELLENT",
         "interpretation": "Great job! Translation meets the excellent thresholds.",
         "qualified_passed": true,
@@ -406,7 +441,7 @@ uv run moremtqe mcp --transport streamable-http --host 127.0.0.1 --port 8000
           "failed_metrics": [],
           "message": "COMET 与 MetricX 均通过"
         },
-        "message": "达到 excellent 阈值：COMET >= 0.85 且 MetricX <= 2.50"
+        "message": "达到 excellent 阈值：COMET >= 0.85 且 MetricX >= 0.90"
       }
     ]
   }
@@ -415,7 +450,7 @@ uv run moremtqe mcp --transport streamable-http --host 127.0.0.1 --port 8000
 
 调用建议：
 - 正式评估使用 `evaluate_translations`，会同时输出 `score-COMET` 和 `score-MetricX`，并对 qualified / excellent 两套阈值同时判定。
-- 需要调整判定标准时传 `pass_threshold` / `metricx_threshold`（qualified）与 `excellent_pass_threshold` / `excellent_metricx_threshold`（excellent）；默认 qualified `0.75 / 5.0`、excellent `0.85 / 2.5`，仅作调试后门，一般保持默认。
+- 需要调整判定标准时传 `pass_threshold` / `metricx_threshold`（qualified）与 `excellent_pass_threshold` / `excellent_metricx_threshold`（excellent）；默认 qualified `0.75 / 0.80`、excellent `0.85 / 0.90`（均为归一化后的 `0~1`、越高越好），仅作调试后门，一般保持默认。
 - 返回结果中的 `metrics` 给出每个指标的简短英文说明、方向、量程 `range` 和常用范围 `typical_range`。
 - 每条结果还包含英文 `interpretation` 字段，对阈值判定结果进行解读：
   - `EXCELLENT`：`Great job! Translation meets the excellent thresholds.`
@@ -433,9 +468,9 @@ uv run moremtqe mcp --transport streamable-http --host 127.0.0.1 --port 8000
 - **通过条件**：qualified `score-COMET >= pass_threshold`（默认 0.75）；excellent `score-COMET >= excellent_pass_threshold`（默认 0.85）。
 
 ### ✅ MetricX-24（google/metricx-24-hybrid-large-v2p6-bfloat16）
-- **用途**：无参考机器翻译质量评估，输出误差回归分数（衡量译文错误程度）。
-- **方向**：越低越好；量程 0~25（模型裁剪范围），常用范围 0~8。
-- **通过条件**：qualified `score-MetricX <= metricx_threshold`（默认 5.0）；excellent `score-MetricX <= excellent_metricx_threshold`（默认 2.5）。
+- **用途**：无参考机器翻译质量评估，模型输出原始误差回归分数 M（模型裁剪范围 0~25，越低越好），项目再按 `S_M = 1 - M/25` 归一化为 `score-MetricX`（越高越好）。
+- **方向**：归一化后的 `score-MetricX` 越高越好；量程 0~1，常用范围 0.68~1.0（对应原始误差 M 的常用范围 0~8）。
+- **通过条件**：qualified `score-MetricX >= metricx_threshold`（默认 0.80，等价原始误差 M <= 5.0）；excellent `score-MetricX >= excellent_metricx_threshold`（默认 0.90，等价原始误差 M <= 2.5）。
 - **推理格式**：使用官方无参考 QE 输入 `source: <原文> candidate: <译文>`，最大输入长度 1536 tokens。
 - **首次运行**：若目录 `models/metricx-24-hybrid-large-v2p6-bfloat16` 和分词器目录 `models/mt5-xl` 缺失/不完整，会通过 `setup.py` 自动下载约 2.5GB 模型和约 4MB 分词器文件到工程目录 `models/`，默认优先使用 `hf-mirror.com` 国内镜像，失败自动回退 `huggingface.co`。
 
@@ -455,10 +490,11 @@ uv run moremtqe mcp --transport streamable-http --host 127.0.0.1 --port 8000
     },
     "metricx": {
       "score_key": "score-MetricX",
-      "description": "MetricX: translation error score; lower is better; range 0-25, typical 0-8.",
-      "direction": "lower_is_better",
-      "range": [0.0, 25.0],
-      "typical_range": [0.0, 8.0]
+      "description": "MetricX: normalized translation quality score (S_M = 1 - M/25, where M is the raw error score); higher is better; range 0-1, typical 0.68-1.0.",
+      "direction": "higher_is_better",
+      "range": [0.0, 1.0],
+      "typical_range": [0.68, 1.0],
+      "normalization": "1 - M/25"
     }
   }
 }
@@ -472,26 +508,26 @@ uv run moremtqe mcp --transport streamable-http --host 127.0.0.1 --port 8000
 | --- | --- | --- | --- |
 | 通过 | 通过 | `PASS` | 两个模型都通过该阈值对 |
 | 未通过 | 通过 | `WARNING` | `failed_metrics: ["comet"]`，说明 COMET 过低 |
-| 通过 | 未通过 | `WARNING` | `failed_metrics: ["metricx"]`，说明 MetricX 误差分数过高 |
+| 通过 | 未通过 | `WARNING` | `failed_metrics: ["metricx"]`，说明 MetricX 归一化分数过低 |
 | 未通过 | 未通过 | `FAIL` | 两个模型都未通过该阈值对 |
 
 两套阈值对组合为单句综合状态：
 
 | 条件 | 综合状态 | 说明 |
 | --- | --- | --- |
-| excellent 阈值对 `PASS` | `EXCELLENT` | 两个指标均达到 excellent（默认 0.85 / 2.5） |
-| excellent 未 `PASS`，但 qualified 阈值对 `PASS` | `QUALIFIED` | 达到合格（默认 0.75 / 5.0），但未完全达到优秀 |
+| excellent 阈值对 `PASS` | `EXCELLENT` | 两个指标均达到 excellent（默认 COMET 0.85 / MetricX 0.90） |
+| excellent 未 `PASS`，但 qualified 阈值对 `PASS` | `QUALIFIED` | 达到合格（默认 COMET 0.75 / MetricX 0.80），但未完全达到优秀 |
 | qualified 阈值对 `WARNING` | `WARNING` | qualified 下仅一个指标未通过，`failed_metrics` 说明是哪一个；建议人工复核 |
 | qualified 阈值对 `FAIL` | `FAIL` | qualified 下两个指标都未通过，翻译存在问题的概率较高 |
 
-不做加权平均，不做分数归一化：每个指标只根据自己的阈值独立判定，再组合出每套阈值对的 `PASS` / `WARNING` / `FAIL` 与单句综合状态。单句结果同时保留 `qualified` 和 `excellent` 两个子对象，便于查看各阈值对的具体失败项；并附带英文 `interpretation` 字段解释判定档位。`WARNING` / `FAIL` 的解读会提示：低分只表示存在问题的概率较大，并不一定是真实错误（例如模型未很好覆盖专有名词或术语翻译）。
+不做加权平均；MetricX 按 `S_M = 1 - M/25` 归一化后与 COMET 同为 0~1 越高越好，但两个指标仍各自根据自己的阈值独立判定，再组合出每套阈值对的 `PASS` / `WARNING` / `FAIL` 与单句综合状态。单句结果同时保留 `qualified` 和 `excellent` 两个子对象，便于查看各阈值对的具体失败项；并附带英文 `interpretation` 字段解释判定档位。`WARNING` / `FAIL` 的解读会提示：低分只表示存在问题的概率较大，并不一定是真实错误（例如模型未很好覆盖专有名词或术语翻译）。
 
 ⚠️ **重要提示**：最终得分与判定**仅供参考**，不代表 WARNING/FAIL 句子一定翻译有误，也不代表 EXCELLENT/QUALIFIED 句子完全没有问题，请结合人工检查综合判断。
 
 ## 最终得分说明
 
-- `EXCELLENT`：两个指标都达到严格阈值对（默认 COMET >= 0.85 且 MetricX <= 2.5）。
-- `QUALIFIED`：达到 qualified 阈值对（默认 COMET >= 0.75 且 MetricX <= 5.0），但未完全达到 excellent。
+- `EXCELLENT`：两个指标都达到严格阈值对（默认 COMET >= 0.85 且 MetricX >= 0.90）。
+- `QUALIFIED`：达到 qualified 阈值对（默认 COMET >= 0.75 且 MetricX >= 0.80），但未完全达到 excellent。
 - `WARNING`：qualified 阈值对下只有一个模型未通过，说明另一个模型提供了不同意见，建议人工复核。
 - `FAIL`：qualified 阈值对下两个模型都未通过，翻译存在问题的概率较高。
 - 除双模型判定外，结果中还保留 `below_interval` 统计标记（`score-COMET` 低于 `平均值 - 总体标准差`），用于辅助发现相对低分句。

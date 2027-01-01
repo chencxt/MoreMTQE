@@ -91,8 +91,8 @@ def get_failed_data(
         f"共 {analysis['count']} 条：EXCELLENT {analysis['excellent_count']}，"
         f"QUALIFIED {qualified_only_count}，"
         f"WARNING {analysis['warning_count']}，FAIL {analysis['failed_count']} "
-        f"（qualified: COMET >= {comet_threshold:.2f} 且 MetricX <= {metricx_limit:.2f}；"
-        f"excellent: COMET >= {excellent_comet:.2f} 且 MetricX <= {excellent_metricx:.2f}）"
+        f"（qualified: COMET >= {comet_threshold:.2f} 且 MetricX >= {metricx_limit:.2f}；"
+        f"excellent: COMET >= {excellent_comet:.2f} 且 MetricX >= {excellent_metricx:.2f}）"
         "</p>"
     )
     if not analysis.get("metricx_enabled", True):
@@ -105,12 +105,12 @@ def get_failed_data(
         if analysis["count"] and analysis["excellent_count"] == analysis["count"]:
             detail = (
                 f"所有数据点均为 EXCELLENT（COMET >= {excellent_comet:.2f} 且 "
-                f"MetricX <= {excellent_metricx:.2f}）"
+                f"MetricX >= {excellent_metricx:.2f}）"
             )
         elif analysis["count"]:
             detail = (
                 f"所有数据点均达到 QUALIFIED 及以上（无 WARNING/FAIL；qualified: "
-                f"COMET >= {comet_threshold:.2f} 且 MetricX <= {metricx_limit:.2f}）"
+                f"COMET >= {comet_threshold:.2f} 且 MetricX >= {metricx_limit:.2f}）"
             )
         else:
             detail = "暂无数据"
@@ -186,7 +186,7 @@ def create_chart(
         subplot_titles=(
             "COMET (range 0-1, typical 0.65-0.95, higher is better) — "
             "EXCELLENT: blue / QUALIFIED: green / WARNING: orange / FAIL: red",
-            "MetricX error score (range 0-25, typical 0-8, lower is better) — "
+            "MetricX normalized score S_M = 1 - M/25 (range 0-1, typical 0.68-1.0, higher is better) — "
             "EXCELLENT: blue / QUALIFIED: green / WARNING: orange / FAIL: red",
         ),
         vertical_spacing=0.16,
@@ -245,7 +245,7 @@ def create_chart(
             go.Bar(
                 x=nums,
                 y=metricx_scores,
-                name="MetricX Score (lower is better)",
+                name="MetricX Score (higher is better)",
                 marker=dict(color=colors),
                 width=bar_spacing,
             ),
@@ -298,7 +298,7 @@ def create_chart(
         xaxis_title="Translation Number",
         xaxis2_title="Translation Number",
         yaxis_title="COMET Score",
-        yaxis2_title="MetricX Error Score",
+        yaxis2_title="MetricX Normalized Score",
         legend_title="Legend",
         template="plotly_white",
         height=750,
@@ -347,16 +347,16 @@ def build_demo() -> gr.Blocks:
                     label="COMET Qualified Threshold: score-COMET >= 阈值才达到合格（默认0.75，即75%，调试用）",
                 )
                 metricx_threshold_slider = gr.Slider(
-                    0, 25, step=0.25, value=DEFAULT_METRICX_THRESHOLD,
-                    label="MetricX Qualified Threshold: score-MetricX <= 阈值才达到合格（默认5.0，越低越好）",
+                    0, 1, step=0.05, value=DEFAULT_METRICX_THRESHOLD,
+                    label="MetricX Qualified Threshold: score-MetricX >= 阈值才达到合格（默认0.80，越高越好；S_M = 1 - M/25，等价原始误差 M <= 5.0）",
                 )
                 excellent_pass_threshold_slider = gr.Slider(
                     0, 1, step=0.05, value=DEFAULT_EXCELLENT_PASS_THRESHOLD,
                     label="COMET Excellent Threshold: score-COMET >= 阈值才达到优秀（默认0.85，即85%）",
                 )
                 excellent_metricx_threshold_slider = gr.Slider(
-                    0, 25, step=0.25, value=DEFAULT_EXCELLENT_METRICX_THRESHOLD,
-                    label="MetricX Excellent Threshold: score-MetricX <= 阈值才达到优秀（默认2.5，越低越好）",
+                    0, 1, step=0.05, value=DEFAULT_EXCELLENT_METRICX_THRESHOLD,
+                    label="MetricX Excellent Threshold: score-MetricX >= 阈值才达到优秀（默认0.90，越高越好；S_M = 1 - M/25，等价原始误差 M <= 2.5）",
                 )
                 bar_spacing_slider = gr.Slider(
                     0.1, 1, step=0.1, value=0.4,
@@ -366,11 +366,11 @@ def build_demo() -> gr.Blocks:
                 gr.Textbox(
                     label="更多机器翻译质量评估-MoreMTQE-TIPs",
                     value=(
-                        "1、每次同时判定两套阈值：qualified（合格）= COMET score-COMET >= 0.75 且 MetricX score-MetricX <= 5.0；"
-                        "excellent（优秀）= COMET >= 0.85 且 MetricX <= 2.5。\n"
+                        "1、每次同时判定两套阈值：qualified（合格）= COMET score-COMET >= 0.75 且 MetricX score-MetricX >= 0.80；"
+                        "excellent（优秀）= COMET >= 0.85 且 MetricX >= 0.90。\n"
                         "2、每套阈值都使用独立双模型判定：两项都通过为 PASS；仅一项未通过为 WARNING；两项都未通过为 FAIL。"
                         "综合状态：excellent 通过为 EXCELLENT；否则 qualified 通过为 QUALIFIED；否则沿用 qualified 的 WARNING / FAIL。\n"
-                        "3、COMET 量程 0-1，常用范围 0.65-0.95（越高越好）；MetricX 量程 0-25，常用范围 0-8（越低越好）。不做加权平均或归一化。\n"
+                        "3、COMET 量程 0-1，常用范围 0.65-0.95（越高越好）；MetricX 归一化为 S_M = 1 - M/25（M 为原始误差分数），量程 0-1，常用范围 0.68-1.0（越高越好）。不做加权平均。\n"
                         "4、阈值参数仅为调试后门，默认阈值一般保持不变；最终得分仅供参考，请结合人工复核。\n"
                         "5、模型权重与分词器默认下载到工程目录 models/（优先国内镜像 hf-mirror.com），也可运行 `uv run moremtqe download` 预先下载。"
                     ),
@@ -465,12 +465,12 @@ def build_demo() -> gr.Blocks:
                 value=(
                     "MoreMTQE 是一个用于评估机器翻译质量的工具，需提供一一对应的原文（Origin.txt）和译文（Translation.txt）\n"
                     "当前使用无参考双模型：COMET（wmt22-cometkiwi-da，量程 0-1，常用 0.65-0.95，越高越好）与 "
-                    "MetricX-24（google/metricx-24-hybrid-large-v2p6-bfloat16，量程 0-25，常用 0-8，越低越好）\n"
-                    "每次同时判定两套阈值（均采用独立双模型判定）：qualified = COMET >= 0.75 且 MetricX <= 5.0；"
-                    "excellent = COMET >= 0.85 且 MetricX <= 2.5\n"
+                    "MetricX-24（google/metricx-24-hybrid-large-v2p6-bfloat16，归一化 S_M = 1 - M/25，量程 0-1，常用 0.68-1.0，越高越好）\n"
+                    "每次同时判定两套阈值（均采用独立双模型判定）：qualified = COMET >= 0.75 且 MetricX >= 0.80；"
+                    "excellent = COMET >= 0.85 且 MetricX >= 0.90\n"
                     "综合状态：excellent 通过为 EXCELLENT；qualified 通过但未达 excellent 为 QUALIFIED；"
-                    "qualified 仅一项通过为 WARNING；两项都未通过为 FAIL；不做加权平均或归一化\n"
-                    "阈值参数仅为调试后门，默认 qualified 0.75/5.0、excellent 0.85/2.5 一般保持不变；最终得分仅供参考，请结合人工复核\n"
+                    "qualified 仅一项通过为 WARNING；两项都未通过为 FAIL；不做加权平均\n"
+                    "阈值参数仅为调试后门，默认 qualified 0.75/0.80、excellent 0.85/0.90 一般保持不变；最终得分仅供参考，请结合人工复核\n"
                     "模型权重与分词器默认下载到工程目录 models/（优先国内镜像 hf-mirror.com），也可运行 uv run moremtqe download 预先下载\n"
                     "在终端界面Ctrl+C可以关闭gradio服务"
                 ),

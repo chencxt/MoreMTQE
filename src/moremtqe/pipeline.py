@@ -25,7 +25,7 @@ def normalize_translations(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if original is None or translation is None:
             raise ValueError(f"第 {index} 项缺少 original 或 translation 字段：{raw}")
         item = dict(raw)
-        item["num"] = raw.get("num", index)
+        item["num"] = index if raw.get("num") is None else raw.get("num")
         item["original"] = str(original)
         item["translation"] = str(translation)
         normalized.append(item)

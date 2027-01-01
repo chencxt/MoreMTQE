@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from moremtqe.config import get_settings
+from moremtqe.config import METRICX_RAW_MAX_ERROR, get_settings
 from moremtqe.setup import (
     ensure_metricx_model,
     ensure_metricx_tokenizer,
@@ -28,6 +28,14 @@ _CACHE_LOCK = threading.Lock()
 def format_metricx_prompt(original: str, translation: str) -> str:
     """Format a source/candidate pair for reference-free MetricX-24 QE."""
     return f"source: {original} candidate: {translation}"
+
+
+def normalize_metricx_score(raw_error_score: float) -> float:
+    """Convert a raw MetricX error score M (0~25, lower is better) to S_M = 1 - M/25.
+
+    The normalized score is higher-is-better and lies in [0, 1].
+    """
+    return 1.0 - float(raw_error_score) / METRICX_RAW_MAX_ERROR
 
 
 def _has_local_metricx_weights(directory: Path) -> bool:
@@ -228,7 +236,7 @@ def score_metricx(
     batch_size: int = 1,
     max_input_length: int = DEFAULT_MAX_INPUT_LENGTH,
 ) -> list[float]:
-    """Return reference-free MetricX error scores (lower is better, 0~25)."""
+    """Return normalized reference-free MetricX scores S_M = 1 - M/25 (higher is better, 0~1)."""
     if not translations:
         return []
     if batch_size < 1:
@@ -301,4 +309,4 @@ def score_metricx(
         raise RuntimeError(
             f"MetricX returned {len(scores)} scores for {len(translations)} samples"
         )
-    return scores
+    return [normalize_metricx_score(value) for value in scores]

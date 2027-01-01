@@ -1,12 +1,14 @@
 """Dual-metric qualified/excellent gating and statistics.
 
-COMET (higher is better) passes when ``score-COMET >= pass_threshold``.
-MetricX (lower is better error score) passes when
-``score-MetricX <= metricx_threshold``.
+Both metrics are higher-is-better on a 0~1 scale:
+COMET passes when ``score-COMET >= pass_threshold``.
+MetricX passes when ``score-MetricX >= metricx_threshold``; the stored
+``score-MetricX`` is normalized from the raw MetricX error score M via
+``S_M = 1 - M/25``.
 
 Every item is judged against two threshold pairs together: the current
-``qualified`` pair (default 0.75 / 5.0) and a stricter ``excellent`` pair
-(default 0.85 / 2.5). Both pairs use the same independent dual-metric gate.
+``qualified`` pair (default 0.75 / 0.80) and a stricter ``excellent`` pair
+(default 0.85 / 0.90). Both pairs use the same independent dual-metric gate.
 """
 
 from __future__ import annotations
@@ -77,16 +79,22 @@ def normalize_metricx_threshold(
     metricx_threshold: float | None,
     default: float = DEFAULT_METRICX_THRESHOLD,
 ) -> float:
-    """Validate a MetricX error-score threshold (default 5.0, range 0~25).
+    """Normalize a MetricX normalized-score threshold to the [0, 1] range.
 
-    MetricX is lower-is-better, so passing means the score is at or below this
-    threshold. Pass ``default`` for other tiers such as excellent (2.5).
+    MetricX scores are normalized via ``S_M = 1 - M/25`` and are
+    higher-is-better. Accepts ratios such as ``0.80`` or percentages such as
+    ``80``. Defaults to qualified ``0.80``; pass ``default`` for other tiers
+    such as excellent (``0.90``).
     """
     if metricx_threshold is None:
         return default
     value = float(metricx_threshold)
-    if not 0.0 <= value <= 25.0:
-        raise ValueError(f"metricx_threshold 必须在 0~25 之间：{metricx_threshold}")
+    if 1.0 < value <= 100.0:
+        value = value / 100.0
+    if not 0.0 <= value <= 1.0:
+        raise ValueError(
+            f"metricx_threshold 必须在 0~1（或 0~100 百分比）之间：{metricx_threshold}"
+        )
     return value
 
 
@@ -119,7 +127,7 @@ def evaluate_dual_gate(
     metricx_value = float(metricx_score)
 
     comet_passed = comet_value + 1e-9 >= comet_threshold
-    metricx_passed = metricx_value <= metricx_limit + 1e-9
+    metricx_passed = metricx_value + 1e-9 >= metricx_limit
     failed_metrics: list[str] = []
     if not comet_passed:
         failed_metrics.append("comet")
@@ -133,18 +141,18 @@ def evaluate_dual_gate(
         status = "FAIL"
         message = (
             f"COMET 过低（{comet_value:.4f} < {comet_threshold:.2f}）且 "
-            f"MetricX 过高（{metricx_value:.4f} > {metricx_limit:.2f}）"
+            f"MetricX 过低（{metricx_value:.4f} < {metricx_limit:.2f}）"
         )
     elif failed_metrics[0] == "comet":
         status = "WARNING"
         message = (
             f"仅 COMET 过低（{comet_value:.4f} < {comet_threshold:.2f}）；"
-            f"MetricX 通过（{metricx_value:.4f} <= {metricx_limit:.2f}）"
+            f"MetricX 通过（{metricx_value:.4f} >= {metricx_limit:.2f}）"
         )
     else:
         status = "WARNING"
         message = (
-            f"仅 MetricX 未通过（{metricx_value:.4f} > {metricx_limit:.2f}，误差分数过高）；"
+            f"仅 MetricX 未通过（{metricx_value:.4f} < {metricx_limit:.2f}，归一化分数过低）；"
             f"COMET 通过（{comet_value:.4f} >= {comet_threshold:.2f}）"
         )
 
@@ -191,13 +199,13 @@ def evaluate_dual_tiers(
         status = STATUS_EXCELLENT
         message = (
             f"达到 excellent 阈值：COMET >= {excellent_gate['comet_threshold']:.2f} 且 "
-            f"MetricX <= {excellent_gate['metricx_threshold']:.2f}"
+            f"MetricX >= {excellent_gate['metricx_threshold']:.2f}"
         )
     elif qualified_gate["status"] == "PASS":
         status = STATUS_QUALIFIED
         message = (
             f"达到 qualified 阈值：COMET >= {qualified_gate['comet_threshold']:.2f} 且 "
-            f"MetricX <= {qualified_gate['metricx_threshold']:.2f}；"
+            f"MetricX >= {qualified_gate['metricx_threshold']:.2f}；"
             f"未达到 excellent（{excellent_gate['message']}）"
         )
     elif qualified_gate["status"] == "WARNING":
@@ -270,8 +278,10 @@ def analyze_scores(
 ) -> dict[str, Any]:
     """Analyze COMET and MetricX scores against qualified and excellent gates.
 
-    Qualified defaults: COMET >= 0.75 and MetricX <= 5.0.
-    Excellent defaults: COMET >= 0.85 and MetricX <= 2.5.
+    Both metrics are normalized higher-is-better scores in 0~1; MetricX is
+    normalized from raw error M via S_M = 1 - M/25.
+    Qualified defaults: COMET >= 0.75 and MetricX >= 0.80.
+    Excellent defaults: COMET >= 0.85 and MetricX >= 0.90.
     Both pairs use the same dual-metric gating logic and are evaluated for every
     sentence. Overall status is EXCELLENT (excellent pair passes), QUALIFIED
     (qualified pair passes but excellent does not), WARNING (qualified gate has

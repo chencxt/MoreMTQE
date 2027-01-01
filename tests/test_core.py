@@ -14,7 +14,7 @@ from moremtqe.config import (
     get_metric_metadata,
 )
 from moremtqe.formatting import build_translations, filter_invalid_characters, format_texts_to_json_dict
-from moremtqe.metricx_metric import format_metricx_prompt, score_metricx
+from moremtqe.metricx_metric import format_metricx_prompt, normalize_metricx_score, score_metricx
 from moremtqe.metricx_modeling import MT5ForRegression
 from moremtqe.pipeline import evaluate_translations, normalize_translations, resolve_translations_input
 from moremtqe.scoring import (
@@ -28,9 +28,9 @@ from moremtqe.scoring import (
 
 def test_default_thresholds_and_score_keys():
     assert DEFAULT_PASS_THRESHOLD == 0.75
-    assert DEFAULT_METRICX_THRESHOLD == 5.0
+    assert DEFAULT_METRICX_THRESHOLD == 0.80
     assert DEFAULT_EXCELLENT_PASS_THRESHOLD == 0.85
-    assert DEFAULT_EXCELLENT_METRICX_THRESHOLD == 2.5
+    assert DEFAULT_EXCELLENT_METRICX_THRESHOLD == 0.90
     assert METRIC_SCORE_KEYS == {"comet": "score-COMET", "metricx": "score-MetricX"}
     metrics = get_metric_metadata()
     assert metrics["comet"]["direction"] == "higher_is_better"
@@ -40,13 +40,15 @@ def test_default_thresholds_and_score_keys():
     assert "typical 0.65-0.95" in metrics["comet"]["description"]
     assert metrics["comet"]["range"] == [0.0, 1.0]
     assert metrics["comet"]["typical_range"] == [0.65, 0.95]
-    assert metrics["metricx"]["direction"] == "lower_is_better"
-    assert "error" in metrics["metricx"]["description"]
-    assert "lower is better" in metrics["metricx"]["description"]
-    assert "range 0-25" in metrics["metricx"]["description"]
-    assert "typical 0-8" in metrics["metricx"]["description"]
-    assert metrics["metricx"]["range"] == [0.0, 25.0]
-    assert metrics["metricx"]["typical_range"] == [0.0, 8.0]
+    assert metrics["metricx"]["direction"] == "higher_is_better"
+    assert "normalized" in metrics["metricx"]["description"]
+    assert "1 - M/25" in metrics["metricx"]["description"]
+    assert "higher is better" in metrics["metricx"]["description"]
+    assert "range 0-1" in metrics["metricx"]["description"]
+    assert "typical 0.68-1.0" in metrics["metricx"]["description"]
+    assert metrics["metricx"]["range"] == [0.0, 1.0]
+    assert metrics["metricx"]["typical_range"] == [0.68, 1.0]
+    assert metrics["metricx"]["normalization"] == "1 - M/25"
 
 
 def test_filter_invalid_characters():
@@ -82,35 +84,35 @@ def test_resolve_translations_input_from_json(tmp_path):
 
 
 def test_evaluate_dual_gate_statuses_and_defaults():
-    passed = evaluate_dual_gate(0.90, 1.0)
+    passed = evaluate_dual_gate(0.90, 0.95)
     assert passed["status"] == "PASS"
     assert passed["comet_passed"] is True
     assert passed["metricx_passed"] is True
     assert passed["failed_metrics"] == []
 
-    comet_low = evaluate_dual_gate(0.70, 1.0)
+    comet_low = evaluate_dual_gate(0.70, 0.95)
     assert comet_low["status"] == "WARNING"
     assert comet_low["failed_metrics"] == ["comet"]
     assert "COMET" in comet_low["message"]
     assert "过低" in comet_low["message"]
 
-    metricx_high = evaluate_dual_gate(0.90, 5.2)
-    assert metricx_high["status"] == "WARNING"
-    assert metricx_high["failed_metrics"] == ["metricx"]
-    assert "MetricX" in metricx_high["message"]
+    metricx_low = evaluate_dual_gate(0.90, 0.70)
+    assert metricx_low["status"] == "WARNING"
+    assert metricx_low["failed_metrics"] == ["metricx"]
+    assert "MetricX" in metricx_low["message"]
 
-    both_fail = evaluate_dual_gate(0.70, 5.2)
+    both_fail = evaluate_dual_gate(0.70, 0.70)
     assert both_fail["status"] == "FAIL"
     assert both_fail["failed_metrics"] == ["comet", "metricx"]
 
-    boundary = evaluate_dual_gate(0.75, 5.0)
+    boundary = evaluate_dual_gate(0.75, 0.80)
     assert boundary["status"] == "PASS"
-    assert evaluate_dual_gate(0.749, 5.0)["status"] == "WARNING"
-    assert evaluate_dual_gate(0.75, 5.001)["status"] == "WARNING"
+    assert evaluate_dual_gate(0.749, 0.80)["status"] == "WARNING"
+    assert evaluate_dual_gate(0.75, 0.799)["status"] == "WARNING"
 
 
 def test_evaluate_dual_tiers_statuses_and_boundaries():
-    excellent = evaluate_dual_tiers(0.90, 1.0)
+    excellent = evaluate_dual_tiers(0.90, 0.95)
     assert excellent["status"] == "EXCELLENT"
     assert excellent["qualified_passed"] is True
     assert excellent["excellent_passed"] is True
@@ -118,7 +120,7 @@ def test_evaluate_dual_tiers_statuses_and_boundaries():
     assert excellent["excellent"]["status"] == "PASS"
     assert excellent["interpretation"] == "Great job! Translation meets the excellent thresholds."
 
-    qualified_only = evaluate_dual_tiers(0.80, 1.0)
+    qualified_only = evaluate_dual_tiers(0.80, 0.95)
     assert qualified_only["status"] == "QUALIFIED"
     assert qualified_only["qualified_passed"] is True
     assert qualified_only["excellent_passed"] is False
@@ -127,13 +129,13 @@ def test_evaluate_dual_tiers_statuses_and_boundaries():
     assert qualified_only["excellent"]["failed_metrics"] == ["comet"]
     assert qualified_only["interpretation"] == "Not bad - translation meets the qualified thresholds."
 
-    qualified_excellent_both_fail = evaluate_dual_tiers(0.80, 4.0)
+    qualified_excellent_both_fail = evaluate_dual_tiers(0.80, 0.85)
     assert qualified_excellent_both_fail["status"] == "QUALIFIED"
     assert qualified_excellent_both_fail["qualified"]["status"] == "PASS"
     assert qualified_excellent_both_fail["excellent"]["status"] == "FAIL"
     assert qualified_excellent_both_fail["excellent"]["failed_metrics"] == ["comet", "metricx"]
 
-    warning = evaluate_dual_tiers(0.70, 1.0)
+    warning = evaluate_dual_tiers(0.70, 0.95)
     assert warning["status"] == "WARNING"
     assert warning["qualified"]["status"] == "WARNING"
     assert warning["excellent"]["status"] == "WARNING"
@@ -142,40 +144,40 @@ def test_evaluate_dual_tiers_statuses_and_boundaries():
     assert "not a confirmed error" in warning["interpretation"]
     assert "proper nouns" in warning["interpretation"]
 
-    both_fail = evaluate_dual_tiers(0.70, 6.0)
+    both_fail = evaluate_dual_tiers(0.70, 0.70)
     assert both_fail["status"] == "FAIL"
     assert both_fail["qualified"]["status"] == "FAIL"
     assert both_fail["failed_metrics"] == ["comet", "metricx"]
     assert "Low quality estimate" in both_fail["interpretation"]
 
-    boundary = evaluate_dual_tiers(0.85, 2.5)
+    boundary = evaluate_dual_tiers(0.85, 0.90)
     assert boundary["status"] == "EXCELLENT"
-    just_below = evaluate_dual_tiers(0.849, 2.5)
+    just_below = evaluate_dual_tiers(0.849, 0.90)
     assert just_below["status"] == "QUALIFIED"
     assert just_below["excellent"]["status"] == "WARNING"
-    just_above_metricx = evaluate_dual_tiers(0.85, 2.501)
-    assert just_above_metricx["status"] == "QUALIFIED"
-    assert just_above_metricx["excellent"]["failed_metrics"] == ["metricx"]
-    qualified_boundary = evaluate_dual_tiers(0.75, 5.0)
+    just_below_metricx = evaluate_dual_tiers(0.85, 0.899)
+    assert just_below_metricx["status"] == "QUALIFIED"
+    assert just_below_metricx["excellent"]["failed_metrics"] == ["metricx"]
+    qualified_boundary = evaluate_dual_tiers(0.75, 0.80)
     assert qualified_boundary["status"] == "QUALIFIED"
     assert qualified_boundary["qualified"]["status"] == "PASS"
 
 
 def test_analyze_scores_dual_metric_counts_and_thresholds():
     items = [
-        {"num": 1, "original": "a", "translation": "b", "score-COMET": 0.9, "score-MetricX": 1.0},
-        {"num": 2, "original": "c", "translation": "d", "score-COMET": 0.7, "score-MetricX": 1.0},
-        {"num": 3, "original": "e", "translation": "f", "score-COMET": 0.9, "score-MetricX": 5.5},
-        {"num": 4, "original": "g", "translation": "h", "score-COMET": 0.5, "score-MetricX": 7.0},
+        {"num": 1, "original": "a", "translation": "b", "score-COMET": 0.9, "score-MetricX": 0.96},
+        {"num": 2, "original": "c", "translation": "d", "score-COMET": 0.7, "score-MetricX": 0.96},
+        {"num": 3, "original": "e", "translation": "f", "score-COMET": 0.9, "score-MetricX": 0.78},
+        {"num": 4, "original": "g", "translation": "h", "score-COMET": 0.5, "score-MetricX": 0.72},
     ]
     analysis = analyze_scores(items)
     assert analysis["pass_threshold"] == 0.75
-    assert analysis["metricx_threshold"] == 5.0
+    assert analysis["metricx_threshold"] == 0.80
     assert analysis["excellent_pass_threshold"] == 0.85
-    assert analysis["excellent_metricx_threshold"] == 2.5
+    assert analysis["excellent_metricx_threshold"] == 0.90
     assert analysis["thresholds"] == {
-        "qualified": {"pass_threshold": 0.75, "metricx_threshold": 5.0},
-        "excellent": {"pass_threshold": 0.85, "metricx_threshold": 2.5},
+        "qualified": {"pass_threshold": 0.75, "metricx_threshold": 0.80},
+        "excellent": {"pass_threshold": 0.85, "metricx_threshold": 0.90},
     }
     assert analysis["metricx_enabled"] is True
     assert analysis["qualified_count"] == 1
@@ -197,15 +199,15 @@ def test_analyze_scores_dual_metric_counts_and_thresholds():
     assert analysis["excellent"]["failed_count"] == 1
     assert analysis["metrics"]["comet"]["range"] == [0.0, 1.0]
     assert analysis["metrics"]["comet"]["typical_range"] == [0.65, 0.95]
-    assert analysis["metrics"]["metricx"]["range"] == [0.0, 25.0]
-    assert analysis["metrics"]["metricx"]["typical_range"] == [0.0, 8.0]
+    assert analysis["metrics"]["metricx"]["range"] == [0.0, 1.0]
+    assert analysis["metrics"]["metricx"]["typical_range"] == [0.68, 1.0]
     assert [entry["num"] for entry in analysis["warnings"]] == [2, 3]
     assert analysis["warnings"][0]["failed_metrics"] == ["comet"]
     assert analysis["warnings"][1]["failed_metrics"] == ["metricx"]
     assert [entry["num"] for entry in analysis["failed"]] == [4]
     assert analysis["failed"][0]["status"] == "FAIL"
     assert analysis["failed"][0]["passed"] is False
-    assert analysis["metricx_mean_score"] == pytest.approx((1.0 + 1.0 + 5.5 + 7.0) / 4)
+    assert analysis["metricx_mean_score"] == pytest.approx((0.96 + 0.96 + 0.78 + 0.72) / 4)
     assert analysis["below_interval_count"] == 1
     assert analysis["below_interval"][0]["num"] == 4
     assert "weighted_mean" not in analysis
@@ -216,14 +218,14 @@ def test_analyze_scores_dual_metric_counts_and_thresholds():
     )
     assert analysis["items"][0]["qualified"]["status"] == "PASS"
     assert analysis["items"][0]["excellent"]["status"] == "PASS"
-    assert analysis["items"][0]["score-MetricX"] == pytest.approx(1.0)
+    assert analysis["items"][0]["score-MetricX"] == pytest.approx(0.96)
     assert analysis["items"][1]["status"] == "WARNING"
     assert "not a confirmed error" in analysis["items"][1]["interpretation"]
     assert analysis["items"][2]["status"] == "WARNING"
     assert analysis["items"][3]["status"] == "FAIL"
 
-    custom = analyze_scores(items, metricx_threshold=10)
-    assert custom["metricx_threshold"] == 10.0
+    custom = analyze_scores(items, metricx_threshold=0.6)
+    assert custom["metricx_threshold"] == 0.6
     assert custom["passed_count"] == 2
     assert custom["qualified_count"] == 2
     assert custom["excellent_count"] == 1
@@ -235,6 +237,8 @@ def test_analyze_scores_dual_metric_counts_and_thresholds():
     assert percent["pass_threshold"] == 0.9
     excellent_percent = analyze_scores(items, excellent_pass_threshold=90)
     assert excellent_percent["excellent_pass_threshold"] == 0.9
+    metricx_percent = analyze_scores(items, metricx_threshold=60)
+    assert metricx_percent["metricx_threshold"] == pytest.approx(0.6)
     none_override = analyze_scores(
         items,
         pass_threshold=None,
@@ -243,8 +247,8 @@ def test_analyze_scores_dual_metric_counts_and_thresholds():
         excellent_metricx_threshold=None,
     )
     assert none_override["thresholds"] == {
-        "qualified": {"pass_threshold": 0.75, "metricx_threshold": 5.0},
-        "excellent": {"pass_threshold": 0.85, "metricx_threshold": 2.5},
+        "qualified": {"pass_threshold": 0.75, "metricx_threshold": 0.80},
+        "excellent": {"pass_threshold": 0.85, "metricx_threshold": 0.90},
     }
 
     with pytest.raises(ValueError):
@@ -254,16 +258,17 @@ def test_analyze_scores_dual_metric_counts_and_thresholds():
     with pytest.raises(ValueError):
         normalize_metricx_threshold(-0.1)
     with pytest.raises(ValueError):
-        normalize_metricx_threshold(25.1)
+        normalize_metricx_threshold(101)
+    assert normalize_metricx_threshold(80) == pytest.approx(0.80)
 
 
 def test_analyze_scores_qualified_and_excellent_tier_counts():
     items = [
-        {"num": 1, "original": "a", "translation": "b", "score-COMET": 0.9, "score-MetricX": 1.0},
-        {"num": 2, "original": "c", "translation": "d", "score-COMET": 0.8, "score-MetricX": 1.0},
-        {"num": 3, "original": "e", "translation": "f", "score-COMET": 0.8, "score-MetricX": 4.0},
-        {"num": 4, "original": "g", "translation": "h", "score-COMET": 0.7, "score-MetricX": 1.0},
-        {"num": 5, "original": "i", "translation": "j", "score-COMET": 0.7, "score-MetricX": 6.0},
+        {"num": 1, "original": "a", "translation": "b", "score-COMET": 0.9, "score-MetricX": 0.96},
+        {"num": 2, "original": "c", "translation": "d", "score-COMET": 0.8, "score-MetricX": 0.96},
+        {"num": 3, "original": "e", "translation": "f", "score-COMET": 0.8, "score-MetricX": 0.84},
+        {"num": 4, "original": "g", "translation": "h", "score-COMET": 0.7, "score-MetricX": 0.96},
+        {"num": 5, "original": "i", "translation": "j", "score-COMET": 0.7, "score-MetricX": 0.76},
     ]
     analysis = analyze_scores(items)
     assert [item["status"] for item in analysis["items"]] == [
@@ -351,7 +356,7 @@ def test_analyze_scores_empty():
     assert analysis["metricx_enabled"] is True
     assert analysis["thresholds"]["excellent"] == {
         "pass_threshold": 0.85,
-        "metricx_threshold": 2.5,
+        "metricx_threshold": 0.90,
     }
     assert analysis["metrics"]["comet"]["range"] == [0.0, 1.0]
 
@@ -359,6 +364,10 @@ def test_analyze_scores_empty():
 def test_metricx_prompt_and_empty_scoring():
     assert format_metricx_prompt("Hello", "你好") == "source: Hello candidate: 你好"
     assert score_metricx([]) == []
+    assert normalize_metricx_score(0.0) == 1.0
+    assert normalize_metricx_score(5.0) == pytest.approx(0.80)
+    assert normalize_metricx_score(12.5) == pytest.approx(0.50)
+    assert normalize_metricx_score(25.0) == pytest.approx(0.0)
 
 
 def test_pipeline_scores_both_metrics(monkeypatch, tmp_path):
@@ -368,7 +377,7 @@ def test_pipeline_scores_both_metrics(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(
         "moremtqe.metricx_metric.score_metricx",
-        lambda items, **kwargs: [1.25 for _ in items],
+        lambda items, **kwargs: [0.95 for _ in items],
     )
     output = tmp_path / "out.json"
     result = evaluate_translations(
@@ -377,14 +386,15 @@ def test_pipeline_scores_both_metrics(monkeypatch, tmp_path):
     )
     scored = result["translations"][0]
     assert scored["score-COMET"] == 0.9
-    assert scored["score-MetricX"] == 1.25
-    assert result["metrics"]["metricx"]["typical_range"] == [0.0, 8.0]
+    assert scored["score-MetricX"] == 0.95
+    assert result["metrics"]["metricx"]["typical_range"] == [0.68, 1.0]
     assert "description" in result["metrics"]["comet"]
     written = json.loads(output.read_text(encoding="utf-8"))
-    assert written["translations"][0]["score-MetricX"] == 1.25
+    assert written["translations"][0]["score-MetricX"] == 0.95
     assert written["metrics"]["comet"]["range"] == [0.0, 1.0]
-    assert written["metrics"]["metricx"]["typical_range"] == [0.0, 8.0]
-    assert "lower is better" in written["metrics"]["metricx"]["description"]
+    assert written["metrics"]["metricx"]["typical_range"] == [0.68, 1.0]
+    assert "higher is better" in written["metrics"]["metricx"]["description"]
+    assert "1 - M/25" in written["metrics"]["metricx"]["description"]
 
 
 def test_metricx_regression_head_forward_bf16():
@@ -414,19 +424,11 @@ def test_metricx_regression_head_forward_bf16():
 
 
 def test_mcp_server_tools_registered():
+    from moremtqe import service
     from moremtqe.mcp_server import mcp
 
     tool_names = {tool.name for tool in mcp._tool_manager.list_tools()}
-    for expected in {
-        "download_models",
-        "moremtqe_info",
-        "format_translations",
-        "evaluate_translations",
-        "score_comet",
-        "score_metricx",
-        "analyze_scores",
-        "read_results",
-    }:
+    for expected in service.TOOL_NAMES:
         assert expected in tool_names
     assert "score_bertscore" not in tool_names
     assert "score_similarity" not in tool_names
@@ -439,20 +441,22 @@ def test_mcp_info_and_analyze_expose_thresholds_and_metric_metadata():
     info = moremtqe_info()
     assert info["default_thresholds"]["qualified"] == {
         "pass_threshold": 0.75,
-        "metricx_threshold": 5.0,
+        "metricx_threshold": 0.80,
     }
     assert info["default_thresholds"]["excellent"] == {
         "pass_threshold": 0.85,
-        "metricx_threshold": 2.5,
+        "metricx_threshold": 0.90,
     }
     metadata = info["metric_metadata"]
     assert info["metrics"]["comet"]["description"] == metadata["comet"]["description"]
     assert metadata["comet"]["range"] == [0.0, 1.0]
     assert metadata["comet"]["typical_range"] == [0.65, 0.95]
-    assert metadata["metricx"]["range"] == [0.0, 25.0]
-    assert metadata["metricx"]["typical_range"] == [0.0, 8.0]
+    assert metadata["metricx"]["range"] == [0.0, 1.0]
+    assert metadata["metricx"]["typical_range"] == [0.68, 1.0]
     assert "higher is better" in metadata["comet"]["description"]
-    assert "lower is better" in metadata["metricx"]["description"]
+    assert "normalized" in metadata["metricx"]["description"]
+    assert "1 - M/25" in metadata["metricx"]["description"]
+    assert "higher is better" in metadata["metricx"]["description"]
 
     result = mcp_analyze_scores(
         translations=[
@@ -461,14 +465,14 @@ def test_mcp_info_and_analyze_expose_thresholds_and_metric_metadata():
                 "original": "a",
                 "translation": "b",
                 "score-COMET": 0.88,
-                "score-MetricX": 1.5,
+                "score-MetricX": 0.95,
             }
         ]
     )
     assert result["items"][0]["status"] == "EXCELLENT"
     assert result["items"][0]["interpretation"].startswith("Great job!")
     assert result["metrics"]["comet"]["description"]
-    assert result["metrics"]["metricx"]["range"] == [0.0, 25.0]
+    assert result["metrics"]["metricx"]["range"] == [0.0, 1.0]
     assert result["thresholds"]["excellent"]["pass_threshold"] == 0.85
     assert result["excellent_count"] == 1
     assert result["qualified_count"] == 1
@@ -486,7 +490,7 @@ def test_mcp_score_tools_include_metric_metadata(monkeypatch):
     monkeypatch.setattr(
         mcp_server,
         "_score_metricx",
-        lambda items, **kwargs: [1.5 for _ in items],
+        lambda items, **kwargs: [0.95 for _ in items],
     )
     pairs = [TranslationPair(original="a", translation="b")]
     comet_result = mcp_server.score_comet(translations=pairs)
@@ -496,11 +500,209 @@ def test_mcp_score_tools_include_metric_metadata(monkeypatch):
     assert "accuracy" in comet_result["description"]
     assert comet_result["metrics"]["comet"]["description"] == comet_result["description"]
     metricx_result = mcp_server.score_metricx(translations=pairs)
-    assert metricx_result["direction"] == "lower_is_better"
-    assert metricx_result["range"] == [0.0, 25.0]
-    assert metricx_result["typical_range"] == [0.0, 8.0]
-    assert "error" in metricx_result["description"]
+    assert metricx_result["direction"] == "higher_is_better"
+    assert metricx_result["range"] == [0.0, 1.0]
+    assert metricx_result["typical_range"] == [0.68, 1.0]
+    assert "normalized" in metricx_result["description"]
+    assert "1 - M/25" in metricx_result["description"]
     assert metricx_result["metrics"]["metricx"]["description"] == metricx_result["description"]
+
+
+def test_cli_and_mcp_info_and_analyze_payloads_match(tmp_path):
+    from typer.testing import CliRunner
+
+    from moremtqe import mcp_server
+    from moremtqe.cli import app
+
+    runner = CliRunner()
+    info_result = runner.invoke(app, ["info"])
+    assert info_result.exit_code == 0, info_result.output
+    assert json.loads(info_result.stdout) == mcp_server.moremtqe_info()
+
+    score_file = tmp_path / "scores.json"
+    score_data = {
+        "translations": [
+            {
+                "num": 1,
+                "original": "a",
+                "translation": "b",
+                "score-COMET": 0.88,
+                "score-MetricX": 0.95,
+            }
+        ]
+    }
+    score_file.write_text(json.dumps(score_data, ensure_ascii=False), encoding="utf-8")
+    cli_result = runner.invoke(app, ["analyze", "--input", str(score_file)])
+    assert cli_result.exit_code == 0, cli_result.output
+    assert json.loads(cli_result.stdout) == mcp_server.analyze_scores(input_file=str(score_file))
+
+    cli_read = runner.invoke(app, ["read-results", "--input", str(score_file)])
+    assert cli_read.exit_code == 0, cli_read.output
+    assert json.loads(cli_read.stdout) == mcp_server.read_results(str(score_file))
+
+
+def test_cli_and_mcp_format_payloads_match(tmp_path):
+    from typer.testing import CliRunner
+
+    from moremtqe import mcp_server
+    from moremtqe.cli import app
+
+    runner = CliRunner()
+    output_file = tmp_path / "formatted.json"
+    cli_result = runner.invoke(
+        app,
+        [
+            "format",
+            "--origin-text",
+            "Hello\nBye",
+            "--translation-text",
+            "你好\n再见",
+            "--no-language-detection",
+            "--output",
+            str(output_file),
+        ],
+    )
+    assert cli_result.exit_code == 0, cli_result.output
+    cli_payload = json.loads(cli_result.stdout)
+    mcp_payload = mcp_server.format_translations(
+        origin_text="Hello\nBye",
+        translation_text="你好\n再见",
+        detect_languages=False,
+    )
+    assert cli_payload["translations"] == mcp_payload["translations"]
+    assert cli_payload["count"] == mcp_payload["count"] == 2
+    assert cli_payload["language_detection"] is None
+    assert cli_payload["output_file"] == str(output_file)
+    assert output_file.exists()
+
+
+def test_cli_and_mcp_evaluate_payloads_match(monkeypatch, tmp_path):
+    from typer.testing import CliRunner
+
+    from moremtqe import mcp_server, pipeline
+    from moremtqe.cli import app
+
+    def fake_score_translations(translations, **kwargs):
+        scored = [dict(item) for item in translations]
+        for item in scored:
+            item["score-COMET"] = 0.9
+            item["score-MetricX"] = 0.95
+        return scored
+
+    monkeypatch.setattr(pipeline, "score_translations", fake_score_translations)
+    input_file = tmp_path / "input.json"
+    input_file.write_text(
+        json.dumps(
+            {
+                "translations": [
+                    {"num": 1, "original": "Hello", "translation": "你好"}
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    cli_output = tmp_path / "cli-output.json"
+    mcp_output = tmp_path / "mcp-output.json"
+    runner = CliRunner()
+    cli_result = runner.invoke(
+        app,
+        ["evaluate", "--input", str(input_file), "--output", str(cli_output)],
+    )
+    assert cli_result.exit_code == 0, cli_result.output
+    cli_payload = json.loads(cli_result.stdout)
+    mcp_payload = mcp_server.evaluate_translations(
+        translations=[mcp_server.TranslationPair(original="Hello", translation="你好")],
+        output_file=str(mcp_output),
+    )
+    assert cli_payload["analysis"] == mcp_payload["analysis"]
+    assert cli_payload["translations"] == mcp_payload["translations"]
+    assert cli_payload["count"] == mcp_payload["count"] == 1
+    assert cli_payload["excellent_count"] == mcp_payload["excellent_count"] == 1
+    assert cli_payload["metrics"] == mcp_payload["metrics"]
+    assert cli_output.exists() and mcp_output.exists()
+
+
+def test_cli_and_mcp_score_metricx_payloads_match(monkeypatch):
+    from typer.testing import CliRunner
+
+    from moremtqe import mcp_server, metricx_metric
+    from moremtqe.cli import app
+
+    monkeypatch.setattr(
+        metricx_metric,
+        "score_metricx",
+        lambda items, **kwargs: [0.96 for _ in items],
+    )
+    monkeypatch.setattr(
+        mcp_server,
+        "_score_metricx",
+        lambda items, **kwargs: [0.96 for _ in items],
+    )
+    runner = CliRunner()
+    cli_result = runner.invoke(
+        app,
+        [
+            "score-metricx",
+            "--origin-text",
+            "朝の挨拶のようなものだ",
+            "--translation-text",
+            "就当成早晨的问候吧",
+        ],
+    )
+    assert cli_result.exit_code == 0, cli_result.output
+    cli_payload = json.loads(cli_result.stdout)
+    mcp_payload = mcp_server.score_metricx(
+        translations=[
+            mcp_server.TranslationPair(
+                original="朝の挨拶のようなものだ",
+                translation="就当成早晨的问候吧",
+            )
+        ]
+    )
+    assert cli_payload == mcp_payload
+    assert cli_payload["direction"] == "higher_is_better"
+    assert cli_payload["range"] == [0.0, 1.0]
+    assert cli_payload["scores"][0]["score-MetricX"] == 0.96
+
+
+def test_cli_and_mcp_download_payloads_match(monkeypatch):
+    from typer.testing import CliRunner
+
+    from moremtqe import mcp_server, setup
+    from moremtqe.cli import app
+
+    def fake_download_models(models, **kwargs):
+        return {"models": models, "use_mirror": kwargs["use_mirror"]}
+
+    monkeypatch.setattr(setup, "download_models", fake_download_models)
+    runner = CliRunner()
+    cli_result = runner.invoke(app, ["download", "--models", "comet"])
+    assert cli_result.exit_code == 0, cli_result.output
+    assert json.loads(cli_result.stdout) == mcp_server.download_models(models="comet")
+
+
+def test_cli_score_commands_and_hidden_mcp_aliases_are_registered():
+    from moremtqe import service
+    from moremtqe.cli import app
+
+    registered = {command.name for command in app.registered_commands}
+    for expected in {
+        "info",
+        "download",
+        "format",
+        "evaluate",
+        "score-comet",
+        "score-metricx",
+        "analyze",
+        "read-results",
+        "ui",
+        "mcp",
+    }:
+        assert expected in registered
+    for name in service.TOOL_NAMES:
+        assert name in registered
+        assert name.replace("_", "-") in registered
 
 
 def test_download_defaults_use_project_directory_and_mirror(monkeypatch):
