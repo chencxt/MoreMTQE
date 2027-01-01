@@ -446,8 +446,8 @@ def test_mcp_defaults_to_streamable_http_for_local_and_lan(monkeypatch):
     mcp_server.main([])
     mcp_server.main(["--transport", "stdio"])
     assert captured == [
-        {"transport": "streamable-http", "host": "0.0.0.0", "port": 8000},
-        {"transport": "stdio", "host": "0.0.0.0", "port": 8000},
+        {"transport": "streamable-http", "host": "0.0.0.0", "port": 13579},
+        {"transport": "stdio", "host": "0.0.0.0", "port": 13579},
     ]
 
 
@@ -466,7 +466,7 @@ def test_cli_mcp_defaults_to_streamable_http(monkeypatch):
     assert captured[-1] == {
         "transport": "streamable-http",
         "host": "0.0.0.0",
-        "port": 8000,
+        "port": 13579,
     }
     result = runner.invoke(app, ["mcp", "--transport", "stdio"])
     assert result.exit_code == 0, result.output
@@ -477,7 +477,7 @@ def test_mcp_http_defaults_allow_lan_and_local(monkeypatch, capsys):
     from moremtqe import mcp_server, setup
 
     assert mcp_server.mcp.settings.host == "0.0.0.0"
-    assert mcp_server.mcp.settings.port == 8000
+    assert mcp_server.mcp.settings.port == 13579
     lan_security = mcp_server.transport_security_for_host("0.0.0.0")
     assert lan_security.enable_dns_rebinding_protection is False
     loopback_security = mcp_server.transport_security_for_host("127.0.0.1")
@@ -506,7 +506,7 @@ def test_mcp_http_defaults_allow_lan_and_local(monkeypatch, capsys):
         assert "仅本机访问" in capsys.readouterr().err
     finally:
         mcp_server.mcp.settings.host = "0.0.0.0"
-        mcp_server.mcp.settings.port = 8000
+        mcp_server.mcp.settings.port = 13579
         mcp_server.mcp.settings.transport_security = original_security
 
 
@@ -517,9 +517,9 @@ def test_info_exposes_default_mcp_server_settings():
     mcp_info = info["mcp_server"]
     assert mcp_info["default_transport"] == "streamable-http"
     assert mcp_info["default_host"] == "0.0.0.0"
-    assert mcp_info["default_port"] == 8000
-    assert mcp_info["local_url"] == "http://127.0.0.1:8000/mcp"
-    assert mcp_info["lan_url_template"] == "http://<LAN-IP>:8000/mcp"
+    assert mcp_info["default_port"] == 13579
+    assert mcp_info["local_url"] == "http://127.0.0.1:13579/mcp"
+    assert mcp_info["lan_url_template"] == "http://<LAN-IP>:13579/mcp"
     assert mcp_info["stdio_compatibility_command"] == "moremtqe mcp --transport stdio"
 
 

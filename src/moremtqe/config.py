@@ -14,7 +14,7 @@ DEFAULT_METRICX_TOKENIZER = "mt5-xl"
 # (127.0.0.1) and LAN clients can connect with the same running server.
 DEFAULT_MCP_TRANSPORT = "streamable-http"
 DEFAULT_MCP_HOST = "0.0.0.0"
-DEFAULT_MCP_PORT = 8000
+DEFAULT_MCP_PORT = 13579
 DEFAULT_MCP_PATH = "/mcp"
 
 # Raw MetricX regression predictions are clipped to this range [0, 25].

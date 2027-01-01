@@ -1,11 +1,11 @@
 """MCP server exposing MoreMTQE reference-free dual-metric tools to agents.
 
-Runs Streamable HTTP by default, bound to ``0.0.0.0:8000`` so one server
+Runs Streamable HTTP by default, bound to ``0.0.0.0:13579`` so one server
 accepts both local and LAN clients:
     moremtqe-mcp
     moremtqe mcp
-Local endpoint:  http://127.0.0.1:8000/mcp
-LAN endpoint:    http://<lan-ip>:8000/mcp
+Local endpoint:  http://127.0.0.1:13579/mcp
+LAN endpoint:    http://<lan-ip>:13579/mcp
 
 Local stdio remains available as a compatibility transport for older clients:
     moremtqe-mcp --transport stdio
@@ -560,7 +560,7 @@ def main(argv: list[str] | None = None) -> None:
         "--port",
         type=int,
         default=DEFAULT_MCP_PORT,
-        help="HTTP port (default: 8000)",
+        help="HTTP port (default: 13579)",
     )
     args = parser.parse_args(argv)
     run_server(transport=args.transport, host=args.host, port=args.port)

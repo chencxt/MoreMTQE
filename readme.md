@@ -13,7 +13,7 @@
 >
 > 💾 **8G 内存机器即可运行！** 自动检测并选择可用加速器，无可用 GPU 时自动回退 CPU。
 >
-> MoreMTQE 内置完整的 **MCP（Model Context Protocol）服务端**，提供 8 个可直接调用的工具；默认以 **Streamable HTTP** 监听 `0.0.0.0:8000`，**本机 `127.0.0.1` 与局域网可同时访问**（stdio 仅作为旧客户端兼容模式保留）。CLI 与 MCP 共用同一套操作和 JSON 返回结构，可直接接入 AI Agent、自动化流水线或人工工作流。
+> MoreMTQE 内置完整的 **MCP（Model Context Protocol）服务端**，提供 8 个可直接调用的工具；默认以 **Streamable HTTP** 监听 `0.0.0.0:13579`，**本机 `127.0.0.1` 与局域网可同时访问**（stdio 仅作为旧客户端兼容模式保留）。CLI 与 MCP 共用同一套操作和 JSON 返回结构，可直接接入 AI Agent、自动化流水线或人工工作流。
 
 MoreMTQE 使用 **无参考双模型** 进行机器翻译质量估计（QE），不需要参考译文：
 
@@ -176,7 +176,7 @@ uv run moremtqe score-metricx --input examples/example.json
 uv run moremtqe analyze --input outputINFO.json
 uv run moremtqe read-results --input outputINFO.json
 
-# 启动 Gradio WebUI（默认 http://127.0.0.1:7860）/ MCP HTTP 服务（默认 0.0.0.0:8000）/ 查看配置
+# 启动 Gradio WebUI（默认 http://127.0.0.1:7860）/ MCP HTTP 服务（默认 0.0.0.0:13579）/ 查看配置
 uv run moremtqe ui
 uv run moremtqe mcp
 uv run moremtqe info
@@ -222,7 +222,7 @@ CLI 与 MCP 共用 `src/moremtqe/service.py` 的同一套操作和 JSON 返回�
 
 ### 🚚 传输方式
 
-默认使用 **Streamable HTTP**，监听 `0.0.0.0:8000`，同一个服务同时接受本机 `127.0.0.1` 与局域网地址访问：
+默认使用 **Streamable HTTP**，监听 `0.0.0.0:13579`，同一个服务同时接受本机 `127.0.0.1` 与局域网地址访问：
 
 ```bash
 # 默认：Streamable HTTP，本机与局域网同时可访问
@@ -230,15 +230,15 @@ uv run moremtqe mcp
 uv run moremtqe-mcp
 
 # 仅本机访问 / 修改端口
-uv run moremtqe mcp --host 127.0.0.1 --port 8000
+uv run moremtqe mcp --host 127.0.0.1 --port 13579
 
 # 兼容旧客户端：本地 stdio（非默认）
 uv run moremtqe mcp --transport stdio
 ```
 
-- 本机端点：`http://127.0.0.1:8000/mcp`
-- 局域网端点：`http://<本机局域网IP>:8000/mcp`
-- 也支持 `--transport sse`；局域网访问需在系统防火墙放行对应 TCP 端口（默认 `8000`）。
+- 本机端点：`http://127.0.0.1:13579/mcp`
+- 局域网端点：`http://<本机局域网IP>:13579/mcp`
+- 也支持 `--transport sse`；局域网访问需在系统防火墙放行对应 TCP 端口（默认 `13579`）。
 - 服务默认无鉴权，请仅在可信局域网中使用，或改用 `--host 127.0.0.1` 限制为本机访问。
 
 客户端配置示例（默认 Streamable HTTP）：
@@ -247,13 +247,13 @@ uv run moremtqe mcp --transport stdio
 {
   "mcpServers": {
     "moremtqe": {
-      "url": "http://127.0.0.1:8000/mcp"
+      "url": "http://127.0.0.1:13579/mcp"
     }
   }
 }
 ```
 
-局域网客户端将 `url` 改为 `http://<主机局域网IP>:8000/mcp`。旧客户端如需本地 stdio 兼容模式：
+局域网客户端将 `url` 改为 `http://<主机局域网IP>:13579/mcp`。旧客户端如需本地 stdio 兼容模式：
 
 ```json
 {

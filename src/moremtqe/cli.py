@@ -425,7 +425,7 @@ def mcp_cmd(
     port: int = typer.Option(
         DEFAULT_MCP_PORT,
         "--port",
-        help="HTTP 监听端口（默认 8000，端点 /mcp）",
+        help="HTTP 监听端口（默认 13579，端点 /mcp）",
     ),
 ) -> None:
     """Start the MCP server (Streamable HTTP by default; stdio for legacy clients)."""
