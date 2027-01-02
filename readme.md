@@ -18,7 +18,7 @@
 MoreMTQE 使用 **无参考双模型** 进行机器翻译质量估计（QE），不需要参考译文：
 
 - **COMETKiwi**：`Unbabel/wmt22-cometkiwi-da`，输出 `score-COMET`（翻译准确度/质量分数，量程 0～1，常用 0.65～0.95；越高越好）
-- **MetricX-24**：`google/metricx-24-hybrid-large-v2p6-bfloat16`，输出归一化后的 `score-MetricX`（原始误差分数 `M` 按 `S_M = 1 - M/25` 归一化，量程 0～1，常用 0.68～1.0；越高越好）
+- **MetricX-24**：`google/metricx-24-hybrid-large-v2p6-bfloat16`，评估翻译错误率，输出归一化后的 `score-MetricX`（原始误差分数 `M` 按 `S_M = 1 - M/25` 归一化，量程 0～1，常用 0.68～1.0；越高越好）
 
 两个模型独立判定（Dual-Metric Gating），不做加权平均，每次同时判定两套阈值：
 
